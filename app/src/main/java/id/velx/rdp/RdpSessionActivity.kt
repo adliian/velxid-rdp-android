@@ -1,5 +1,6 @@
 package id.velx.rdp
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -7,6 +8,7 @@ import android.os.SystemClock
 import android.view.Display
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,15 +24,15 @@ import id.velx.rdp.model.InputMode
 import id.velx.rdp.model.PerformanceMode
 import id.velx.rdp.model.ResolutionPreset
 import id.velx.rdp.model.SessionState
-import id.velx.rdp.nativebridge.VelxRdpEngine
+import id.velx.rdp.service.RdpKeepAliveService
+import id.velx.rdp.service.RdpSessionManager
 import id.velx.rdp.ui.session.RdpSurfaceHost
 import id.velx.rdp.ui.session.SessionScreen
 import id.velx.rdp.ui.theme.VelxTheme
 
-class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
+class RdpSessionActivity : ComponentActivity(), RdpSessionManager.UiObserver {
 
     private lateinit var repository: ProfileRepository
-    private lateinit var engine: VelxRdpEngine
     private var surfaceHost: RdpSurfaceHost? = null
 
     private var host: String = ""
@@ -46,9 +48,9 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
     private var inputMode by mutableStateOf(InputMode.TOUCH)
     private var resolutionPreset by mutableStateOf(ResolutionPreset.NATIVE)
     private var activeModifiers by mutableStateOf<Set<ExtraKey>>(emptySet())
-    private var keyboardBarRequested by mutableStateOf(false)
+    private var endpointLabelState by mutableStateOf("")
 
-    // Auto-Keyboard I-Beam detection state (only active when user enables Auto-Keyboard in Touch mode)
+    // Auto-Keyboard I-Beam detection state
     @Volatile
     private var isTextCursorActive: Boolean = false
     @Volatile
@@ -59,47 +61,41 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
 
         repository = ProfileRepository(this)
         appSettings = repository.loadSettings()
-
-        host = intent.getStringExtra(EXTRA_HOST).orEmpty()
-        port = intent.getIntExtra(EXTRA_PORT, 3389)
-        username = intent.getStringExtra(EXTRA_USERNAME).orEmpty()
-        password = intent.getStringExtra(EXTRA_PASSWORD).orEmpty()
-        inputMode = InputMode.fromCode(intent.getIntExtra(EXTRA_INPUT_MODE, 0))
-        performanceMode = PerformanceMode.fromCode(intent.getIntExtra(EXTRA_PERF_MODE, 0))
         resolutionPreset = appSettings.defaultResolution
-
-        if (host.isBlank()) {
-            finish()
-            return
-        }
 
         enableImmersiveFullscreen()
         maxRefreshRate = requestHighestRefreshRate()
 
-        engine = VelxRdpEngine(
-            listener = this,
-            homeDir = filesDir.absolutePath,
-            cacheDir = cacheDir.absolutePath
-        )
+        // Pressing Back while connected moves app to background instead of killing live RDP session
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (RdpSessionManager.isSessionAlive()) {
+                    moveTaskToBack(true)
+                } else {
+                    finish()
+                }
+            }
+        })
 
-        val endpointLabel = if (host.contains(':')) "[$host]:$port" else "$host:$port"
+        val hasTarget = resolveIntentAndConnectIfNeeded(intent)
+        if (!hasTarget) {
+            finish()
+            return
+        }
 
         setContent {
             VelxTheme {
                 SessionScreen(
-                    endpointLabel = endpointLabel,
+                    endpointLabel = endpointLabelState,
                     sessionState = sessionState,
                     isFirstFrameReady = isFirstFrameReady,
                     inputMode = inputMode,
                     resolutionPreset = resolutionPreset,
                     autoKeyboardInTouch = appSettings.autoKeyboardInTouch,
-                    showWatermark = appSettings.showWatermark,
                     activeModifiers = activeModifiers,
-                    keyboardBarRequested = keyboardBarRequested,
                     surfaceHostFactory = {
                         surfaceHost ?: RdpSurfaceHost(
                             context = this,
-                            engine = engine,
                             maxDisplayRefreshRate = maxRefreshRate,
                             onCommitWithStickyModifiers = ::handleCharWithStickyModifiers,
                             onTouchTap = ::handleTouchTapForAutoKeyboard
@@ -110,9 +106,16 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
                                 naturalScroll = appSettings.naturalTouchScroll
                             )
                             hostView.setInputMode(inputMode)
+                            if (RdpSessionManager.desktopWidth > 0 && RdpSessionManager.desktopHeight > 0) {
+                                hostView.updateDesktopSize(
+                                    RdpSessionManager.desktopWidth,
+                                    RdpSessionManager.desktopHeight
+                                )
+                            }
                         }
                     },
                     onToggleKeyboard = ::toggleKeyboard,
+                    onImeDismissed = ::handleImeDismissed,
                     onToggleInputMode = ::toggleInputMode,
                     onToggleAutoKeyboard = ::updateAutoKeyboard,
                     onResetView = { surfaceHost?.resetZoom() },
@@ -123,8 +126,33 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
                 )
             }
         }
+    }
 
-        startConnection()
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        resolveIntentAndConnectIfNeeded(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        RdpSessionManager.attachObserver(this)
+        RdpKeepAliveService.notifyForeground(this)
+        if (!RdpSessionManager.isSessionAlive() &&
+            sessionState !is SessionState.Error &&
+            host.isNotBlank()
+        ) {
+            // Only reconnect if the session was actually terminated (e.g. >2 hours in background)
+            startConnection()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        releaseAllStickyModifiers()
+        if (!isFinishing && RdpSessionManager.isSessionAlive()) {
+            RdpKeepAliveService.notifyBackground(this)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -139,24 +167,67 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
         enableImmersiveFullscreen()
         if (resolutionPreset == ResolutionPreset.NATIVE && sessionState is SessionState.Connected) {
             val (w, h) = computeNativeResolution()
-            engine.resizeDesktop(w, h)
+            RdpSessionManager.resizeDesktop(w, h)
         }
     }
 
     override fun onDestroy() {
         releaseAllStickyModifiers()
-        if (::engine.isInitialized) {
-            engine.disconnect()
-            engine.destroy()
-        }
+        RdpSessionManager.detachObserver(this)
         super.onDestroy()
+    }
+
+    private fun resolveIntentAndConnectIfNeeded(targetIntent: Intent?): Boolean {
+        val intentHost = targetIntent?.getStringExtra(EXTRA_HOST).orEmpty()
+
+        // Resumed from Recents / Notification / Home "Kembali" banner while session is already live
+        if (intentHost.isBlank()) {
+            if (RdpSessionManager.isSessionAlive()) {
+                host = RdpSessionManager.activeHost
+                port = RdpSessionManager.activePort
+                username = RdpSessionManager.activeUsername
+                password = RdpSessionManager.activePassword
+                performanceMode = RdpSessionManager.activePerfMode
+                endpointLabelState = RdpSessionManager.endpointLabel()
+                sessionState = RdpSessionManager.sessionState
+                isFirstFrameReady = RdpSessionManager.firstFrameReady
+                return true
+            }
+            return false
+        }
+
+        val intentPort = targetIntent?.getIntExtra(EXTRA_PORT, 3389) ?: 3389
+        val intentUser = targetIntent?.getStringExtra(EXTRA_USERNAME).orEmpty()
+        val intentPass = targetIntent?.getStringExtra(EXTRA_PASSWORD).orEmpty()
+        val intentInputMode = InputMode.fromCode(targetIntent?.getIntExtra(EXTRA_INPUT_MODE, 0) ?: 0)
+        val intentPerfMode = PerformanceMode.fromCode(targetIntent?.getIntExtra(EXTRA_PERF_MODE, 0) ?: 0)
+
+        host = intentHost
+        port = intentPort
+        username = intentUser
+        password = intentPass
+        inputMode = intentInputMode
+        performanceMode = intentPerfMode
+        endpointLabelState = if (host.contains(':')) "[$host]:$port" else "$host:$port"
+        surfaceHost?.setInputMode(inputMode)
+
+        // If the exact same session is ALREADY connected, resume immediately without reconnecting!
+        if (RdpSessionManager.isSameActiveSession(host, port, username)) {
+            sessionState = RdpSessionManager.sessionState
+            isFirstFrameReady = RdpSessionManager.firstFrameReady
+            return true
+        }
+
+        startConnection()
+        return true
     }
 
     private fun startConnection() {
         val (w, h) = resolveTargetResolution(resolutionPreset)
         isFirstFrameReady = false
         sessionState = SessionState.Connecting
-        engine.connect(
+        RdpSessionManager.startOrReconnect(
+            context = this,
             host = host,
             port = port,
             username = username,
@@ -169,32 +240,29 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
 
     private fun disconnectAndFinish() {
         releaseAllStickyModifiers()
-        engine.disconnect()
+        RdpSessionManager.disconnectAndClear(this)
         finish()
     }
 
-    private fun toggleKeyboard() {
-        keyboardBarRequested = !keyboardBarRequested
-        if (keyboardBarRequested) {
-            surfaceHost?.showSoftKeyboard()
-        } else {
+    private fun toggleKeyboard(currentlyVisible: Boolean) {
+        if (currentlyVisible) {
             surfaceHost?.hideSoftKeyboard()
             enableImmersiveFullscreen()
+        } else {
+            surfaceHost?.showSoftKeyboard()
         }
     }
 
-    private fun openKeyboardForAutoInput() {
-        if (!keyboardBarRequested) {
-            keyboardBarRequested = true
-            surfaceHost?.showSoftKeyboard()
-        }
+    private fun handleImeDismissed() {
+        releaseAllStickyModifiers()
+        enableImmersiveFullscreen()
     }
 
     private fun handleTouchTapForAutoKeyboard() {
         if (!appSettings.autoKeyboardInTouch || inputMode != InputMode.TOUCH) return
         lastTouchTapUptimeMs = SystemClock.uptimeMillis()
         if (isTextCursorActive) {
-            openKeyboardForAutoInput()
+            surfaceHost?.showSoftKeyboard()
         }
     }
 
@@ -212,21 +280,21 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
     private fun applyResolutionPreset(preset: ResolutionPreset) {
         resolutionPreset = preset
         val (w, h) = resolveTargetResolution(preset)
-        engine.resizeDesktop(w, h)
+        RdpSessionManager.resizeDesktop(w, h)
         surfaceHost?.resetZoom()
     }
 
     private fun handleExtraKeyPress(key: ExtraKey) {
         if (key.isModifier) {
             if (key in activeModifiers) {
-                engine.sendScancode(key.scancode, key.extended, false)
+                RdpSessionManager.sendScancode(key.scancode, key.extended, false)
                 activeModifiers = activeModifiers - key
             } else {
-                engine.sendScancode(key.scancode, key.extended, true)
+                RdpSessionManager.sendScancode(key.scancode, key.extended, true)
                 activeModifiers = activeModifiers + key
             }
         } else {
-            engine.sendScancodeTap(key.scancode, key.extended)
+            RdpSessionManager.sendScancodeTap(key.scancode, key.extended)
             releaseAllStickyModifiers()
         }
     }
@@ -234,7 +302,7 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
     private fun handleCharWithStickyModifiers(ch: Char): Boolean {
         if (activeModifiers.isEmpty()) return false
         val spec = RdpKeyMap.scancodeForAsciiWithModifier(ch) ?: return false
-        engine.sendScancodeTap(spec.scancode, spec.extended)
+        RdpSessionManager.sendScancodeTap(spec.scancode, spec.extended)
         releaseAllStickyModifiers()
         return true
     }
@@ -244,7 +312,7 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
         val held = activeModifiers
         activeModifiers = emptySet()
         for (mod in held) {
-            engine.sendScancode(mod.scancode, mod.extended, false)
+            RdpSessionManager.sendScancode(mod.scancode, mod.extended, false)
         }
     }
 
@@ -298,39 +366,15 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
         return bestMode.refreshRate
     }
 
-    // --- VelxRdpEngine.Listener callbacks (invoked from native thread) ---
+    // --- RdpSessionManager.UiObserver callbacks (already on main thread) ---
 
-    override fun onConnecting() {
-        runOnUiThread {
-            isFirstFrameReady = false
-            sessionState = SessionState.Connecting
-        }
+    override fun onStateChanged(state: SessionState, firstFrameReady: Boolean) {
+        sessionState = state
+        isFirstFrameReady = firstFrameReady
     }
 
-    override fun onConnected(desktopWidth: Int, desktopHeight: Int) {
-        runOnUiThread {
-            sessionState = SessionState.Connected(desktopWidth, desktopHeight)
-            surfaceHost?.updateDesktopSize(desktopWidth, desktopHeight)
-            // Safety fallback so initial overlay never stays stuck on an idle black screen
-            window.decorView.postDelayed({
-                if (!isFinishing && sessionState is SessionState.Connected) {
-                    isFirstFrameReady = true
-                }
-            }, 1500L)
-        }
-    }
-
-    override fun onFirstFrameReady() {
-        runOnUiThread {
-            isFirstFrameReady = true
-        }
-    }
-
-    override fun onDesktopResized(desktopWidth: Int, desktopHeight: Int) {
-        runOnUiThread {
-            sessionState = SessionState.Connected(desktopWidth, desktopHeight)
-            surfaceHost?.updateDesktopSize(desktopWidth, desktopHeight)
-        }
+    override fun onDesktopSizeChanged(width: Int, height: Int) {
+        surfaceHost?.updateDesktopSize(width, height)
     }
 
     override fun onTextCursorChanged(isTextCursor: Boolean) {
@@ -338,25 +382,15 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
         if (isTextCursor && appSettings.autoKeyboardInTouch && inputMode == InputMode.TOUCH) {
             val sinceTap = SystemClock.uptimeMillis() - lastTouchTapUptimeMs
             if (sinceTap in 0..1000L) {
-                runOnUiThread {
-                    openKeyboardForAutoInput()
-                }
+                surfaceHost?.showSoftKeyboard()
             }
         }
     }
 
-    override fun onDisconnected(reason: String) {
-        runOnUiThread {
-            sessionState = SessionState.Disconnected(reason)
-            if (!isFinishing) {
-                finish()
-            }
-        }
-    }
-
-    override fun onError(message: String) {
-        runOnUiThread {
-            sessionState = SessionState.Error(message)
+    override fun onSessionEnded() {
+        RdpKeepAliveService.stop(this)
+        if (!isFinishing) {
+            finish()
         }
     }
 

@@ -78,8 +78,7 @@ class ProfileRepository(context: Context) {
         mouseSensitivity = prefs.getFloat(KEY_MOUSE_SENSITIVITY, 1.0f).coerceIn(0.4f, 2.0f),
         autoKeyboardInTouch = prefs.getBoolean(KEY_AUTO_KEYBOARD_TOUCH, true),
         naturalTouchScroll = prefs.getBoolean(KEY_NATURAL_TOUCH_SCROLL, true),
-        defaultResolution = ResolutionPreset.fromCode(prefs.getInt(KEY_DEFAULT_RESOLUTION, 0)),
-        showWatermark = prefs.getBoolean(KEY_SHOW_WATERMARK, true)
+        defaultResolution = ResolutionPreset.fromCode(prefs.getInt(KEY_DEFAULT_RESOLUTION, 0))
     )
 
     fun saveSettings(settings: AppSettings) {
@@ -88,7 +87,6 @@ class ProfileRepository(context: Context) {
             .putBoolean(KEY_AUTO_KEYBOARD_TOUCH, settings.autoKeyboardInTouch)
             .putBoolean(KEY_NATURAL_TOUCH_SCROLL, settings.naturalTouchScroll)
             .putInt(KEY_DEFAULT_RESOLUTION, settings.defaultResolution.code)
-            .putBoolean(KEY_SHOW_WATERMARK, settings.showWatermark)
             .apply()
     }
 
@@ -123,6 +121,5 @@ class ProfileRepository(context: Context) {
         private const val KEY_AUTO_KEYBOARD_TOUCH = "set_auto_keyboard_touch_v2"
         private const val KEY_NATURAL_TOUCH_SCROLL = "set_natural_touch_scroll"
         private const val KEY_DEFAULT_RESOLUTION = "set_default_resolution"
-        private const val KEY_SHOW_WATERMARK = "set_show_watermark"
     }
 }

@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
@@ -45,6 +44,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,11 +79,10 @@ fun SessionScreen(
     inputMode: InputMode,
     resolutionPreset: ResolutionPreset,
     autoKeyboardInTouch: Boolean,
-    showWatermark: Boolean,
     activeModifiers: Set<ExtraKey>,
-    keyboardBarRequested: Boolean,
     surfaceHostFactory: () -> RdpSurfaceHost,
-    onToggleKeyboard: () -> Unit,
+    onToggleKeyboard: (currentlyVisible: Boolean) -> Unit,
+    onImeDismissed: () -> Unit,
     onToggleInputMode: () -> Unit,
     onToggleAutoKeyboard: (Boolean) -> Unit,
     onResetView: () -> Unit,
@@ -94,7 +93,15 @@ fun SessionScreen(
 ) {
     val density = LocalDensity.current
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
-    val showExtraKeysBar = isImeVisible || keyboardBarRequested
+    var wasImeVisible by remember { mutableStateOf(false) }
+
+    // Sync extra keys bar & fullscreen whenever user closes keyboard via system Back button / gesture
+    LaunchedEffect(isImeVisible) {
+        if (wasImeVisible && !isImeVisible) {
+            onImeDismissed()
+        }
+        wasImeVisible = isImeVisible
+    }
 
     var moreMenuExpanded by remember { mutableStateOf(false) }
 
@@ -105,7 +112,7 @@ fun SessionScreen(
     ) {
         val maxWidthPx = with(density) { maxWidth.toPx() }
         val maxHeightPx = with(density) { maxHeight.toPx() }
-        val barApproxWidthPx = with(density) { 290.dp.toPx() }
+        val barApproxWidthPx = with(density) { 218.dp.toPx() }
 
         // Dock initially centered at top edge, draggable anywhere on screen
         var offsetX by remember {
@@ -119,12 +126,12 @@ fun SessionScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Subtle Non-Interactive VELXID Watermark (bottom-right)
-        if (showWatermark && sessionState is SessionState.Connected) {
+        // 2. Automatic Non-Interactive VELXID Watermark (bottom-right)
+        if (sessionState is SessionState.Connected && isFirstFrameReady) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 14.dp, bottom = if (showExtraKeysBar) 64.dp else 10.dp)
+                    .padding(end = 14.dp, bottom = if (isImeVisible) 64.dp else 10.dp)
             ) {
                 Text(
                     text = "VELXID RDP",
@@ -137,7 +144,7 @@ fun SessionScreen(
             }
         }
 
-        // 3. Draggable Top Quick Control Bar (1-tap Keyboard + 1-tap Sentuh/Mouse + Menu)
+        // 3. Compact Draggable Top Control Bar (dot + 1-tap Key + 1-tap Sentuh/Mouse + Menu)
         val clampedX = offsetX.coerceIn(8f, (maxWidthPx - barApproxWidthPx).coerceAtLeast(8f))
         val clampedY = offsetY.coerceIn(8f, (maxHeightPx - with(density) { 60.dp.toPx() }).coerceAtLeast(8f))
 
@@ -169,42 +176,29 @@ fun SessionScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                // Status dot + VELXID mini tag (drag handle area)
-                Row(
-                    modifier = Modifier.padding(start = 6.dp, end = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(
-                                when (sessionState) {
-                                    is SessionState.Connected -> VelxColors.StatusConnected
-                                    is SessionState.Error -> VelxColors.StatusError
-                                    else -> VelxColors.TextSecondary
-                                }
-                            )
-                    )
-                    Text(
-                        text = "VELXID",
-                        color = VelxColors.TextSecondary,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        letterSpacing = 0.8.sp
-                    )
-                }
+                // Compact status dot (drag handle)
+                Box(
+                    modifier = Modifier
+                        .padding(start = 4.dp, end = 2.dp)
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when (sessionState) {
+                                is SessionState.Connected -> VelxColors.StatusConnected
+                                is SessionState.Error -> VelxColors.StatusError
+                                else -> VelxColors.TextSecondary
+                            }
+                        )
+                )
 
-                // Direct 1-tap Keyboard Button
+                // Direct 1-tap Keyboard Button (synced accurately with actual IME visibility)
                 TopQuickButton(
                     icon = Icons.Outlined.Keyboard,
                     label = "Key",
-                    active = showExtraKeysBar,
+                    active = isImeVisible,
                     onClick = {
                         moreMenuExpanded = false
-                        onToggleKeyboard()
+                        onToggleKeyboard(isImeVisible)
                     }
                 )
 
@@ -286,7 +280,7 @@ fun SessionScreen(
                         }
                     }
 
-                    // Auto-Keyboard toggle (for Touch mode, OFF by default)
+                    // Auto-Keyboard toggle (for Touch mode)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -374,12 +368,12 @@ fun SessionScreen(
             }
         }
 
-        // 4. Extra Keys Bar directly above Android Keyboard
-        if (showExtraKeysBar) {
+        // 4. Extra Keys Bar directly above Android Keyboard (automatically hidden when IME closes!)
+        if (isImeVisible) {
             ExtraKeysToolbar(
                 activeModifiers = activeModifiers,
                 onKeyPress = onExtraKeyPress,
-                onHideKeyboard = onToggleKeyboard,
+                onHideKeyboard = { onToggleKeyboard(true) },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()

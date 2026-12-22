@@ -14,6 +14,7 @@ import id.velx.rdp.model.AppSettings
 import id.velx.rdp.model.ConnectionProfile
 import id.velx.rdp.model.InputMode
 import id.velx.rdp.model.PerformanceMode
+import id.velx.rdp.service.RdpSessionManager
 import id.velx.rdp.ui.home.HomeScreen
 import id.velx.rdp.ui.theme.VelxTheme
 
@@ -22,6 +23,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var repository: ProfileRepository
     private val profilesState = mutableStateListOf<ConnectionProfile>()
     private var appSettingsState by mutableStateOf(AppSettings())
+    private var activeSessionEndpointState by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -30,6 +32,11 @@ class MainActivity : ComponentActivity() {
         repository = ProfileRepository(this)
         profilesState.addAll(repository.loadProfiles())
         appSettingsState = repository.loadSettings()
+        activeSessionEndpointState = if (RdpSessionManager.isSessionAlive()) {
+            RdpSessionManager.endpointLabel()
+        } else {
+            null
+        }
 
         val lastHost = repository.loadLastUsedHost()
         val lastUser = repository.loadLastUsedUser()
@@ -44,7 +51,14 @@ class MainActivity : ComponentActivity() {
                     initialInputMode = lastInputMode,
                     initialPerformanceMode = lastPerfMode,
                     appSettings = appSettingsState,
+                    activeSessionEndpoint = activeSessionEndpointState,
                     profiles = profilesState,
+                    onResumeActiveSession = {
+                        val intent = Intent(this, RdpSessionActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                        }
+                        startActivity(intent)
+                    },
                     onUpdateSettings = { updated ->
                         appSettingsState = updated
                         repository.saveSettings(updated)
@@ -101,6 +115,11 @@ class MainActivity : ComponentActivity() {
         profilesState.clear()
         profilesState.addAll(latest)
         appSettingsState = repository.loadSettings()
+        activeSessionEndpointState = if (RdpSessionManager.isSessionAlive()) {
+            RdpSessionManager.endpointLabel()
+        } else {
+            null
+        }
     }
 
     private fun launchSession(

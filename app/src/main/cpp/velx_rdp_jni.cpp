@@ -852,6 +852,12 @@ static void configureSettings(VelxSession* session, rdpSettings* settings) {
         FreeRDP_MultitransportFlags,
         TRANSPORT_TYPE_UDP_FECR | TRANSPORT_TYPE_UDP_FECL | TRANSPORT_TYPE_UDP_PREFERRED);
 
+    // Resilient TCP Keep-Alive so background app switching (10-60+ min) does not drop idle sockets
+    freerdp_settings_set_bool(settings, FreeRDP_TcpKeepAlive, TRUE);
+    freerdp_settings_set_uint32(settings, FreeRDP_TcpKeepAliveDelay, 20);
+    freerdp_settings_set_uint32(settings, FreeRDP_TcpKeepAliveInterval, 15);
+    freerdp_settings_set_uint32(settings, FreeRDP_TcpKeepAliveRetries, 8);
+
     // Dynamic Display Control (resize on rotate / preset switch)
     freerdp_settings_set_bool(settings, FreeRDP_SupportDynamicChannels, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_SupportDisplayControl, TRUE);

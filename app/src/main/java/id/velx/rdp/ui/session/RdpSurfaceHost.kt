@@ -26,7 +26,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import id.velx.rdp.input.RdpKeyMap
 import id.velx.rdp.model.InputMode
-import id.velx.rdp.nativebridge.VelxRdpEngine
+import id.velx.rdp.service.RdpSessionManager
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -39,7 +39,6 @@ import kotlin.math.roundToInt
  */
 class RdpSurfaceHost(
     context: Context,
-    private val engine: VelxRdpEngine,
     private val maxDisplayRefreshRate: Float,
     private val onCommitWithStickyModifiers: (Char) -> Boolean,
     private val onTouchTap: () -> Unit
@@ -111,7 +110,7 @@ class RdpSurfaceHost(
             val (rx, ry) = screenToRemote(touchDownX, touchDownY)
             cursorX = rx.toFloat()
             cursorY = ry.toFloat()
-            engine.sendRightClick(rx, ry)
+            RdpSessionManager.sendRightClick(rx, ry)
         }
     }
 
@@ -119,7 +118,7 @@ class RdpSurfaceHost(
         if (!trackMoved && !trackpadLeftHold && !isMultiTouchGesture && inputMode == InputMode.MOUSE) {
             trackLongPressFired = true
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            engine.sendRightClick(cursorX.roundToInt(), cursorY.roundToInt())
+            RdpSessionManager.sendRightClick(cursorX.roundToInt(), cursorY.roundToInt())
         }
     }
 
@@ -150,7 +149,7 @@ class RdpSurfaceHost(
         surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
                 configureHighRefreshRate(holder.surface)
-                engine.setSurface(holder.surface)
+                RdpSessionManager.setSurface(holder.surface)
             }
 
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -158,7 +157,7 @@ class RdpSurfaceHost(
             }
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
-                engine.setSurface(null)
+                RdpSessionManager.setSurface(null)
             }
         })
 
@@ -204,11 +203,11 @@ class RdpSurfaceHost(
     fun setInputMode(mode: InputMode) {
         cancelLongPressCallbacks()
         if (trackpadLeftHold) {
-            engine.sendLeftUp(cursorX.roundToInt(), cursorY.roundToInt())
+            RdpSessionManager.sendLeftUp(cursorX.roundToInt(), cursorY.roundToInt())
             trackpadLeftHold = false
         }
         if (isDraggingTouch) {
-            engine.sendLeftUp(cursorX.roundToInt(), cursorY.roundToInt())
+            RdpSessionManager.sendLeftUp(cursorX.roundToInt(), cursorY.roundToInt())
             isDraggingTouch = false
         }
         inputMode = mode
@@ -364,7 +363,7 @@ class RdpSurfaceHost(
                     val (rx, ry) = screenToRemote(event.x, event.y)
                     cursorX = rx.toFloat()
                     cursorY = ry.toFloat()
-                    engine.sendLeftDown(rx, ry)
+                    RdpSessionManager.sendLeftDown(rx, ry)
                 } else {
                     mainHandler.postDelayed(touchLongPressRunnable, 400L)
                 }
@@ -374,7 +373,7 @@ class RdpSurfaceHost(
                 mainHandler.removeCallbacks(touchLongPressRunnable)
                 if (isDraggingTouch) {
                     val (rx, ry) = screenToRemote(event.x, event.y)
-                    engine.sendLeftUp(rx, ry)
+                    RdpSessionManager.sendLeftUp(rx, ry)
                     isDraggingTouch = false
                 }
                 isTouchScrolling = false
@@ -406,7 +405,7 @@ class RdpSurfaceHost(
                         val (rx, ry) = screenToRemote(event.x, event.y)
                         cursorX = rx.toFloat()
                         cursorY = ry.toFloat()
-                        engine.sendMouseMove(rx, ry)
+                        RdpSessionManager.sendMouseMove(rx, ry)
                     } else if (naturalTouchScroll) {
                         // Natural touch scroll: 1-finger drag scrolls Chrome/apps smoothly without selecting text!
                         if (!isTouchScrolling && dist > touchSlop) {
@@ -414,7 +413,7 @@ class RdpSurfaceHost(
                             val (rx, ry) = screenToRemote(touchDownX, touchDownY)
                             cursorX = rx.toFloat()
                             cursorY = ry.toFloat()
-                            engine.sendMouseMove(rx, ry)
+                            RdpSessionManager.sendMouseMove(rx, ry)
                         }
                         if (isTouchScrolling) {
                             val dy = event.y - touchLastY
@@ -424,7 +423,7 @@ class RdpSurfaceHost(
                             if (abs(touchScrollAccum) >= stepPx) {
                                 val steps = (touchScrollAccum / stepPx).toInt()
                                 touchScrollAccum -= steps * stepPx
-                                engine.sendWheelVertical(
+                                RdpSessionManager.sendWheelVertical(
                                     steps * 60,
                                     cursorX.roundToInt(),
                                     cursorY.roundToInt()
@@ -438,7 +437,7 @@ class RdpSurfaceHost(
                             val (startRx, startRy) = screenToRemote(touchDownX, touchDownY)
                             cursorX = startRx.toFloat()
                             cursorY = startRy.toFloat()
-                            engine.sendLeftDown(startRx, startRy)
+                            RdpSessionManager.sendLeftDown(startRx, startRy)
                         }
                     }
                 }
@@ -451,9 +450,9 @@ class RdpSurfaceHost(
                     cursorX = rx.toFloat()
                     cursorY = ry.toFloat()
                     if (isDraggingTouch) {
-                        engine.sendLeftUp(rx, ry)
+                        RdpSessionManager.sendLeftUp(rx, ry)
                     } else if (!isTouchScrolling && event.actionMasked == MotionEvent.ACTION_UP) {
-                        engine.sendLeftClick(rx, ry)
+                        RdpSessionManager.sendLeftClick(rx, ry)
                         lastTouchTapUpTime = event.eventTime
                         lastTouchTapX = event.x
                         lastTouchTapY = event.y
@@ -486,7 +485,7 @@ class RdpSurfaceHost(
                 // Double-tap-and-hold initiates left-button drag in trackpad mode
                 if (event.eventTime - lastSingleTapUpTime < 250L) {
                     trackpadLeftHold = true
-                    engine.sendLeftDown(cursorX.roundToInt(), cursorY.roundToInt())
+                    RdpSessionManager.sendLeftDown(cursorX.roundToInt(), cursorY.roundToInt())
                 } else {
                     // Long-press in Mouse mode reliably triggers Right Click
                     mainHandler.postDelayed(trackpadLongPressRunnable, 400L)
@@ -496,7 +495,7 @@ class RdpSurfaceHost(
             MotionEvent.ACTION_POINTER_DOWN -> {
                 mainHandler.removeCallbacks(trackpadLongPressRunnable)
                 if (trackpadLeftHold) {
-                    engine.sendLeftUp(cursorX.roundToInt(), cursorY.roundToInt())
+                    RdpSessionManager.sendLeftUp(cursorX.roundToInt(), cursorY.roundToInt())
                     trackpadLeftHold = false
                 }
                 isMultiTouchGesture = true
@@ -520,7 +519,7 @@ class RdpSurfaceHost(
                         if (abs(scrollAccumulator) >= stepPx) {
                             val ticks = (scrollAccumulator / stepPx).toInt()
                             scrollAccumulator -= ticks * stepPx
-                            engine.sendWheelVertical(
+                            RdpSessionManager.sendWheelVertical(
                                 ticks * 60,
                                 cursorX.roundToInt(),
                                 cursorY.roundToInt()
@@ -550,7 +549,7 @@ class RdpSurfaceHost(
                         cursorX = (cursorX + dx * accel).coerceIn(0f, (desktopWidth - 1).toFloat())
                         cursorY = (cursorY + dy * accel).coerceIn(0f, (desktopHeight - 1).toFloat())
 
-                        engine.sendMouseMove(cursorX.roundToInt(), cursorY.roundToInt())
+                        RdpSessionManager.sendMouseMove(cursorX.roundToInt(), cursorY.roundToInt())
                         cursorOverlay.invalidate()
                     }
                 }
@@ -561,7 +560,7 @@ class RdpSurfaceHost(
                     val elapsed = event.eventTime - twoFingerDownTime
                     if (elapsed < 300L) {
                         performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                        engine.sendRightClick(cursorX.roundToInt(), cursorY.roundToInt())
+                        RdpSessionManager.sendRightClick(cursorX.roundToInt(), cursorY.roundToInt())
                     }
                 }
             }
@@ -569,12 +568,12 @@ class RdpSurfaceHost(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 mainHandler.removeCallbacks(trackpadLongPressRunnable)
                 if (trackpadLeftHold) {
-                    engine.sendLeftUp(cursorX.roundToInt(), cursorY.roundToInt())
+                    RdpSessionManager.sendLeftUp(cursorX.roundToInt(), cursorY.roundToInt())
                     trackpadLeftHold = false
                 } else if (!isMultiTouchGesture && !trackLongPressFired && !trackMoved && event.actionMasked == MotionEvent.ACTION_UP) {
                     val elapsed = event.eventTime - trackDownTime
                     if (elapsed < 320L) {
-                        engine.sendLeftClick(cursorX.roundToInt(), cursorY.roundToInt())
+                        RdpSessionManager.sendLeftClick(cursorX.roundToInt(), cursorY.roundToInt())
                         lastSingleTapUpTime = event.eventTime
                     }
                 }
@@ -645,11 +644,11 @@ class RdpSurfaceHost(
                         if (charCount == 1 && onCommitWithStickyModifiers(str[i])) {
                             // Handled as modifier+scancode combo (e.g. CTRL+C)
                         } else if (cp == '\n'.code) {
-                            engine.sendScancodeTap(0x1C, false)
+                            RdpSessionManager.sendScancodeTap(0x1C, false)
                         } else if (cp == '\t'.code) {
-                            engine.sendScancodeTap(0x0F, false)
+                            RdpSessionManager.sendScancodeTap(0x0F, false)
                         } else {
-                            engine.sendUnicodeChar(cp)
+                            RdpSessionManager.sendUnicodeChar(cp)
                         }
                         i += charCount
                     }
@@ -658,7 +657,7 @@ class RdpSurfaceHost(
 
                 override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
                     repeat(max(1, beforeLength)) {
-                        engine.sendScancodeTap(0x0E, false) // Backspace
+                        RdpSessionManager.sendScancodeTap(0x0E, false) // Backspace
                     }
                     return true
                 }
@@ -694,14 +693,14 @@ class RdpSurfaceHost(
                 if (down) {
                     val ch = unicode.toChar()
                     if (!onCommitWithStickyModifiers(ch)) {
-                        engine.sendUnicodeChar(unicode)
+                        RdpSessionManager.sendUnicodeChar(unicode)
                     }
                 }
                 return true
             }
 
             val spec = RdpKeyMap.fromAndroidKeyCode(event.keyCode) ?: return false
-            engine.sendScancode(spec.scancode, spec.extended, down)
+            RdpSessionManager.sendScancode(spec.scancode, spec.extended, down)
             return true
         }
     }

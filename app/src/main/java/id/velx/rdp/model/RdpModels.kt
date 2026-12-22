@@ -34,8 +34,7 @@ data class AppSettings(
     val mouseSensitivity: Float = 1.0f,
     val autoKeyboardInTouch: Boolean = true,
     val naturalTouchScroll: Boolean = true,
-    val defaultResolution: ResolutionPreset = ResolutionPreset.NATIVE,
-    val showWatermark: Boolean = true
+    val defaultResolution: ResolutionPreset = ResolutionPreset.NATIVE
 )
 
 data class ParsedEndpoint(

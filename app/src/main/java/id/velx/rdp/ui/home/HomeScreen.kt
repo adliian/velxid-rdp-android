@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -84,7 +85,9 @@ fun HomeScreen(
     initialInputMode: InputMode,
     initialPerformanceMode: PerformanceMode,
     appSettings: AppSettings,
+    activeSessionEndpoint: String?,
     profiles: List<ConnectionProfile>,
+    onResumeActiveSession: () -> Unit,
     onUpdateSettings: (AppSettings) -> Unit,
     onConnect: (
         rawHost: String,
@@ -202,6 +205,65 @@ fun HomeScreen(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
+
+        // Active Background Session Resume Banner (1-tap return without reconnecting)
+        if (!activeSessionEndpoint.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(VelxColors.Surface)
+                    .border(1.dp, VelxColors.StatusConnected, RoundedCornerShape(10.dp))
+                    .clickable(onClick = onResumeActiveSession)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(VelxColors.StatusConnected)
+                    )
+                    Column {
+                        Text(
+                            text = "Sesi RDP Aktif",
+                            color = VelxColors.TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = activeSessionEndpoint,
+                            color = VelxColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(VelxColors.StatusConnected)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = "Lanjutkan",
+                        color = VelxColors.ButtonPrimaryFg,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
 
         // Quick Connect Form Container
         Column(
@@ -612,14 +674,6 @@ private fun SettingsDialog(
                     }
                 }
             }
-
-            // 5. VELXID Watermark Toggle
-            SettingsToggleRow(
-                title = "Watermark VELXID",
-                subtitle = "Tampilkan label VELXID RDP di sudut sesi",
-                checked = settings.showWatermark,
-                onCheckedChange = { onUpdate(settings.copy(showWatermark = it)) }
-            )
 
             HorizontalDivider(thickness = 1.dp, color = VelxColors.Border)
 
