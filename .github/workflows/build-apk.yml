@@ -1,0 +1,98 @@
+name: Build VELXID RDP APK
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_NDK_VERSION: "27.2.12479018"
+      CMAKE_VERSION: "3.22.1"
+      OPENSSL_VERSION: "3.3.2"
+      FREERDP_VERSION: "3.14.1"
+      ABIS: "arm64-v8a armeabi-v7a"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install native build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build perl pkg-config curl tar
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK, NDK & CMake
+        uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
+            ndk;27.2.12479018
+            cmake;3.22.1
+
+      - name: Cache prebuilt OpenSSL & FreeRDP native libraries
+        id: cache-freerdp
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/cpp/prebuilt
+          key: freerdp-${{ env.FREERDP_VERSION }}-openssl-${{ env.OPENSSL_VERSION }}-ndk-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('scripts/build-freerdp-android.sh') }}
+
+      - name: Build OpenSSL & FreeRDP 3.x for Android (arm64-v8a, armeabi-v7a)
+        if: steps.cache-freerdp.outputs.cache-hit != 'true'
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.ANDROID_NDK_VERSION }}
+        run: |
+          chmod +x scripts/build-freerdp-android.sh
+          bash scripts/build-freerdp-android.sh
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Decode Release Keystore (optional)
+        if: ${{ secrets.VELX_KEYSTORE_BASE64 != '' }}
+        env:
+          VELX_KEYSTORE_BASE64: ${{ secrets.VELX_KEYSTORE_BASE64 }}
+        run: |
+          echo "$VELX_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/velx-release.jks"
+          echo "VELX_KEYSTORE_PATH=$RUNNER_TEMP/velx-release.jks" >> "$GITHUB_ENV"
+
+      - name: Run Unit Tests & Build Debug + Release APKs
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.ANDROID_NDK_VERSION }}
+          VELX_KEYSTORE_PASSWORD: ${{ secrets.VELX_KEYSTORE_PASSWORD }}
+          VELX_KEY_ALIAS: ${{ secrets.VELX_KEY_ALIAS }}
+          VELX_KEY_PASSWORD: ${{ secrets.VELX_KEY_PASSWORD }}
+        run: |
+          gradle testDebugUnitTest assembleDebug assembleRelease --no-daemon
+
+      - name: Prepare APK outputs
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/*.apk dist/velxid-rdp-debug.apk
+          if ls app/build/outputs/apk/release/*-release.apk 1> /dev/null 2>&1; then
+            cp app/build/outputs/apk/release/*-release.apk dist/velxid-rdp-release.apk
+          elif ls app/build/outputs/apk/release/*-unsigned.apk 1> /dev/null 2>&1; then
+            cp app/build/outputs/apk/release/*-unsigned.apk dist/velxid-rdp-release-unsigned.apk
+          fi
+          ls -lh dist/
+
+      - name: Upload APK Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: velxid-rdp-apk
+          path: dist/*.apk
+          if-no-files-found: error

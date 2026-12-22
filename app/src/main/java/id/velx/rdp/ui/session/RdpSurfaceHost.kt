@@ -1,0 +1,595 @@
+package id.velx.rdp.ui.session
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
+import id.velx.rdp.input.RdpKeyMap
+import id.velx.rdp.model.InputMode
+import id.velx.rdp.nativebridge.VelxRdpEngine
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/**
+ * Uncapped-FPS RDP rendering host with native SurfaceView + Direct Touch / Trackpad Mouse
+ * gesture engine + Android IME input sink.
+ */
+class RdpSurfaceHost(
+    context: Context,
+    private val engine: VelxRdpEngine,
+    private val maxDisplayRefreshRate: Float,
+    private val onCommitWithStickyModifiers: (Char) -> Boolean
+) : FrameLayout(context) {
+
+    private val surfaceView = SurfaceView(context)
+    private val cursorOverlay = CursorOverlayView(context)
+    private val inputSink = RdpInputSinkView(context)
+
+    private var desktopWidth: Int = 1280
+    private var desktopHeight: Int = 720
+
+    // Base fitted surface dimensions inside this container
+    private var fittedWidth: Int = 1280
+    private var fittedHeight: Int = 720
+
+    // Viewport zoom & pan (GPU-accelerated SurfaceView transform)
+    private var zoomScale: Float = 1f
+    private var panX: Float = 0f
+    private var panY: Float = 0f
+
+    // Current input mode & remote cursor state
+    private var inputMode: InputMode = InputMode.TOUCH
+    private var cursorX: Float = 640f
+    private var cursorY: Float = 360f
+
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    // Touch mode state
+    private var touchDownX = 0f
+    private var touchDownY = 0f
+    private var isDraggingTouch = false
+    private var longPressFired = false
+    private var isMultiTouchGesture = false
+    private var lastMidX = 0f
+    private var lastMidY = 0f
+
+    // Trackpad mode state
+    private var trackDownTime = 0L
+    private var trackLastX = 0f
+    private var trackLastY = 0f
+    private var trackMoved = false
+    private var twoFingerDownTime = 0L
+    private var twoFingerMoved = false
+    private var twoFingerLastY = 0f
+    private var scrollAccumulator = 0f
+    private var lastSingleTapUpTime = 0L
+    private var trackpadLeftHold = false
+
+    private val longPressRunnable = Runnable {
+        if (!isDraggingTouch && !isMultiTouchGesture && inputMode == InputMode.TOUCH) {
+            longPressFired = true
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            val (rx, ry) = screenToRemote(touchDownX, touchDownY)
+            cursorX = rx.toFloat()
+            cursorY = ry.toFloat()
+            engine.sendRightClick(rx, ry)
+        }
+    }
+
+    private val scaleDetector = ScaleGestureDetector(
+        context,
+        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                if (inputMode != InputMode.TOUCH) return false
+                val newScale = (zoomScale * detector.scaleFactor).coerceIn(1f, 4f)
+                val factor = newScale / zoomScale
+                zoomScale = newScale
+
+                val focusOffsetX = detector.focusX - width / 2f
+                val focusOffsetY = detector.focusY - height / 2f
+                panX = (panX - focusOffsetX) * factor + focusOffsetX
+                panY = (panY - focusOffsetY) * factor + focusOffsetY
+                clampPanAndApply()
+                return true
+            }
+        }
+    )
+
+    init {
+        setBackgroundColor(0xFF09090B.toInt())
+        clipChildren = true
+        clipToPadding = true
+
+        surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                configureHighRefreshRate(holder.surface)
+                engine.setSurface(holder.surface)
+            }
+
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                configureHighRefreshRate(holder.surface)
+            }
+
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                engine.setSurface(null)
+            }
+        })
+
+        addView(
+            surfaceView,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER)
+        )
+        addView(
+            cursorOverlay,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        )
+        addView(
+            inputSink,
+            LayoutParams(1, 1)
+        )
+    }
+
+    private fun configureHighRefreshRate(surface: Surface) {
+        if (!surface.isValid || maxDisplayRefreshRate <= 0f) return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                surface.setFrameRate(
+                    maxDisplayRefreshRate,
+                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                    Surface.CHANGE_FRAME_RATE_ALWAYS
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                surface.setFrameRate(
+                    maxDisplayRefreshRate,
+                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+                )
+            }
+        } catch (_: Throwable) {
+            // Safe fallback on OEM ROMs that restrict setFrameRate
+        }
+    }
+
+    fun setInputMode(mode: InputMode) {
+        if (trackpadLeftHold) {
+            engine.sendLeftUp(cursorX.roundToInt(), cursorY.roundToInt())
+            trackpadLeftHold = false
+        }
+        inputMode = mode
+        cursorOverlay.visibility = if (mode == InputMode.MOUSE) View.VISIBLE else View.GONE
+        cursorOverlay.invalidate()
+    }
+
+    fun updateDesktopSize(newWidth: Int, newHeight: Int) {
+        if (newWidth <= 0 || newHeight <= 0) return
+        desktopWidth = newWidth
+        desktopHeight = newHeight
+        cursorX = cursorX.coerceIn(0f, (desktopWidth - 1).toFloat())
+        cursorY = cursorY.coerceIn(0f, (desktopHeight - 1).toFloat())
+        post {
+            layoutFittedSurface()
+            clampPanAndApply()
+        }
+    }
+
+    fun resetZoom() {
+        zoomScale = 1f
+        panX = 0f
+        panY = 0f
+        clampPanAndApply()
+    }
+
+    fun showSoftKeyboard() {
+        inputSink.requestFocus()
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(inputSink, InputMethodManager.SHOW_FORCED)
+    }
+
+    fun hideSoftKeyboard() {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(inputSink.windowToken, 0)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        layoutFittedSurface()
+        clampPanAndApply()
+    }
+
+    private fun layoutFittedSurface() {
+        if (width <= 0 || height <= 0 || desktopWidth <= 0 || desktopHeight <= 0) return
+        val containerAspect = width.toFloat() / height.toFloat()
+        val desktopAspect = desktopWidth.toFloat() / desktopHeight.toFloat()
+
+        if (desktopAspect > containerAspect) {
+            fittedWidth = width
+            fittedHeight = (width / desktopAspect).roundToInt().coerceAtLeast(1)
+        } else {
+            fittedHeight = height
+            fittedWidth = (height * desktopAspect).roundToInt().coerceAtLeast(1)
+        }
+
+        val lp = surfaceView.layoutParams as LayoutParams
+        if (lp.width != fittedWidth || lp.height != fittedHeight) {
+            lp.width = fittedWidth
+            lp.height = fittedHeight
+            lp.gravity = Gravity.CENTER
+            surfaceView.layoutParams = lp
+        }
+    }
+
+    private fun clampPanAndApply() {
+        if (zoomScale <= 1.001f) {
+            zoomScale = 1f
+            panX = 0f
+            panY = 0f
+        } else {
+            val scaledW = fittedWidth * zoomScale
+            val scaledH = fittedHeight * zoomScale
+            val maxPanX = max(0f, (scaledW - width) / 2f)
+            val maxPanY = max(0f, (scaledH - height) / 2f)
+            panX = panX.coerceIn(-maxPanX, maxPanX)
+            panY = panY.coerceIn(-maxPanY, maxPanY)
+        }
+
+        surfaceView.scaleX = zoomScale
+        surfaceView.scaleY = zoomScale
+        surfaceView.translationX = panX
+        surfaceView.translationY = panY
+        cursorOverlay.invalidate()
+    }
+
+    private fun screenToRemote(sx: Float, sy: Float): Pair<Int, Int> {
+        val centerX = width / 2f + panX
+        val centerY = height / 2f + panY
+        val scaledW = (fittedWidth * zoomScale).coerceAtLeast(1f)
+        val scaledH = (fittedHeight * zoomScale).coerceAtLeast(1f)
+        val left = centerX - scaledW / 2f
+        val top = centerY - scaledH / 2f
+
+        val normX = ((sx - left) / scaledW).coerceIn(0f, 1f)
+        val normY = ((sy - top) / scaledH).coerceIn(0f, 1f)
+        val rx = (normX * (desktopWidth - 1)).roundToInt().coerceIn(0, desktopWidth - 1)
+        val ry = (normY * (desktopHeight - 1)).roundToInt().coerceIn(0, desktopHeight - 1)
+        return rx to ry
+    }
+
+    private fun remoteToScreen(rx: Float, ry: Float): Pair<Float, Float> {
+        val centerX = width / 2f + panX
+        val centerY = height / 2f + panY
+        val scaledW = fittedWidth * zoomScale
+        val scaledH = fittedHeight * zoomScale
+        val left = centerX - scaledW / 2f
+        val top = centerY - scaledH / 2f
+
+        val sx = left + (rx / max(1, desktopWidth - 1)) * scaledW
+        val sy = top + (ry / max(1, desktopHeight - 1)) * scaledH
+        return sx to sy
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        return when (inputMode) {
+            InputMode.TOUCH -> handleDirectTouch(event)
+            InputMode.MOUSE -> handleTrackpadMouse(event)
+        }
+    }
+
+    private fun handleDirectTouch(event: MotionEvent): Boolean {
+        scaleDetector.onTouchEvent(event)
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                touchDownX = event.x
+                touchDownY = event.y
+                isDraggingTouch = false
+                longPressFired = false
+                isMultiTouchGesture = false
+                mainHandler.removeCallbacks(longPressRunnable)
+                mainHandler.postDelayed(longPressRunnable, 420L)
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                mainHandler.removeCallbacks(longPressRunnable)
+                if (isDraggingTouch) {
+                    val (rx, ry) = screenToRemote(event.x, event.y)
+                    engine.sendLeftUp(rx, ry)
+                    isDraggingTouch = false
+                }
+                isMultiTouchGesture = true
+                if (event.pointerCount >= 2) {
+                    lastMidX = (event.getX(0) + event.getX(1)) / 2f
+                    lastMidY = (event.getY(0) + event.getY(1)) / 2f
+                }
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (isMultiTouchGesture && event.pointerCount >= 2) {
+                    val midX = (event.getX(0) + event.getX(1)) / 2f
+                    val midY = (event.getY(0) + event.getY(1)) / 2f
+                    if (!scaleDetector.isInProgress) {
+                        panX += (midX - lastMidX)
+                        panY += (midY - lastMidY)
+                        clampPanAndApply()
+                    }
+                    lastMidX = midX
+                    lastMidY = midY
+                } else if (!isMultiTouchGesture && !longPressFired) {
+                    val dist = hypot(event.x - touchDownX, event.y - touchDownY)
+                    if (!isDraggingTouch && dist > touchSlop) {
+                        mainHandler.removeCallbacks(longPressRunnable)
+                        isDraggingTouch = true
+                        val (startRx, startRy) = screenToRemote(touchDownX, touchDownY)
+                        engine.sendLeftDown(startRx, startRy)
+                    }
+                    if (isDraggingTouch) {
+                        val (rx, ry) = screenToRemote(event.x, event.y)
+                        cursorX = rx.toFloat()
+                        cursorY = ry.toFloat()
+                        engine.sendMouseMove(rx, ry)
+                    }
+                }
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                mainHandler.removeCallbacks(longPressRunnable)
+                if (!isMultiTouchGesture && !longPressFired) {
+                    val (rx, ry) = screenToRemote(event.x, event.y)
+                    cursorX = rx.toFloat()
+                    cursorY = ry.toFloat()
+                    if (isDraggingTouch) {
+                        engine.sendLeftUp(rx, ry)
+                    } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        engine.sendLeftClick(rx, ry)
+                    }
+                }
+                isDraggingTouch = false
+                longPressFired = false
+                isMultiTouchGesture = false
+            }
+        }
+        return true
+    }
+
+    private fun handleTrackpadMouse(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                trackDownTime = event.eventTime
+                trackLastX = event.x
+                trackLastY = event.y
+                trackMoved = false
+                twoFingerMoved = false
+                isMultiTouchGesture = false
+
+                // Double-tap-and-hold initiates left-button drag in trackpad mode
+                if (event.eventTime - lastSingleTapUpTime < 240L) {
+                    trackpadLeftHold = true
+                    engine.sendLeftDown(cursorX.roundToInt(), cursorY.roundToInt())
+                }
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (trackpadLeftHold) {
+                    engine.sendLeftUp(cursorX.roundToInt(), cursorY.roundToInt())
+                    trackpadLeftHold = false
+                }
+                isMultiTouchGesture = true
+                twoFingerDownTime = event.eventTime
+                twoFingerMoved = false
+                scrollAccumulator = 0f
+                if (event.pointerCount >= 2) {
+                    twoFingerLastY = (event.getY(0) + event.getY(1)) / 2f
+                }
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (isMultiTouchGesture && event.pointerCount >= 2) {
+                    val midY = (event.getY(0) + event.getY(1)) / 2f
+                    val dy = midY - twoFingerLastY
+                    twoFingerLastY = midY
+                    if (abs(dy) > 2f) {
+                        twoFingerMoved = true
+                        scrollAccumulator += dy
+                        val stepPx = 28f
+                        if (abs(scrollAccumulator) >= stepPx) {
+                            val ticks = (scrollAccumulator / stepPx).toInt()
+                            scrollAccumulator -= ticks * stepPx
+                            // Natural scroll direction -> wheel steps
+                            engine.sendWheelVertical(
+                                ticks * 40,
+                                cursorX.roundToInt(),
+                                cursorY.roundToInt()
+                            )
+                        }
+                    }
+                } else if (!isMultiTouchGesture && event.pointerCount == 1) {
+                    val dx = event.x - trackLastX
+                    val dy = event.y - trackLastY
+                    trackLastX = event.x
+                    trackLastY = event.y
+
+                    val speed = hypot(dx, dy)
+                    if (speed > 1.5f) {
+                        trackMoved = true
+                    }
+
+                    // Scale physical movement to remote desktop with subtle acceleration curve
+                    val baseScale = desktopWidth.toFloat() / max(1, fittedWidth).toFloat()
+                    val accel = (1.15f + (speed / 28f).coerceAtMost(1.35f)) * baseScale
+                    cursorX = (cursorX + dx * accel).coerceIn(0f, (desktopWidth - 1).toFloat())
+                    cursorY = (cursorY + dy * accel).coerceIn(0f, (desktopHeight - 1).toFloat())
+
+                    engine.sendMouseMove(cursorX.roundToInt(), cursorY.roundToInt())
+                    cursorOverlay.invalidate()
+                }
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (isMultiTouchGesture && !twoFingerMoved && event.pointerCount == 2) {
+                    val elapsed = event.eventTime - twoFingerDownTime
+                    if (elapsed < 280L) {
+                        engine.sendRightClick(cursorX.roundToInt(), cursorY.roundToInt())
+                    }
+                }
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (trackpadLeftHold) {
+                    engine.sendLeftUp(cursorX.roundToInt(), cursorY.roundToInt())
+                    trackpadLeftHold = false
+                } else if (!isMultiTouchGesture && !trackMoved && event.actionMasked == MotionEvent.ACTION_UP) {
+                    val elapsed = event.eventTime - trackDownTime
+                    if (elapsed < 260L) {
+                        engine.sendLeftClick(cursorX.roundToInt(), cursorY.roundToInt())
+                        lastSingleTapUpTime = event.eventTime
+                    }
+                }
+                isMultiTouchGesture = false
+                trackMoved = false
+                twoFingerMoved = false
+            }
+        }
+        return true
+    }
+
+    private inner class CursorOverlayView(context: Context) : View(context) {
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f
+        }
+        private val pointerPath = Path()
+
+        init {
+            visibility = GONE
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            if (inputMode != InputMode.MOUSE) return
+            val (sx, sy) = remoteToScreen(cursorX, cursorY)
+            val s = resources.displayMetrics.density
+
+            pointerPath.reset()
+            pointerPath.moveTo(sx, sy)
+            pointerPath.lineTo(sx, sy + 18f * s)
+            pointerPath.lineTo(sx + 5f * s, sy + 13.5f * s)
+            pointerPath.lineTo(sx + 9.5f * s, sy + 21f * s)
+            pointerPath.lineTo(sx + 12f * s, sy + 19.5f * s)
+            pointerPath.lineTo(sx + 7.5f * s, sy + 12.5f * s)
+            pointerPath.lineTo(sx + 13.5f * s, sy + 12.5f * s)
+            pointerPath.close()
+
+            canvas.drawPath(pointerPath, fillPaint)
+            canvas.drawPath(pointerPath, strokePaint)
+        }
+    }
+
+    private inner class RdpInputSinkView(context: Context) : View(context) {
+        init {
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
+
+        override fun onCheckIsTextEditor(): Boolean = true
+
+        override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
+            outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            return object : BaseInputConnection(this, false) {
+                override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                    if (text.isNullOrEmpty()) return true
+                    val str = text.toString()
+                    var i = 0
+                    while (i < str.length) {
+                        val cp = str.codePointAt(i)
+                        val charCount = Character.charCount(cp)
+                        if (charCount == 1 && onCommitWithStickyModifiers(str[i])) {
+                            // Handled as modifier+scancode combo (e.g. CTRL+C)
+                        } else if (cp == '\n'.code) {
+                            engine.sendScancodeTap(0x1C, false)
+                        } else if (cp == '\t'.code) {
+                            engine.sendScancodeTap(0x0F, false)
+                        } else {
+                            engine.sendUnicodeChar(cp)
+                        }
+                        i += charCount
+                    }
+                    return true
+                }
+
+                override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                    repeat(max(1, beforeLength)) {
+                        engine.sendScancodeTap(0x0E, false) // Backspace
+                    }
+                    return true
+                }
+
+                override fun sendKeyEvent(event: KeyEvent): Boolean {
+                    return dispatchKeyToRdp(event)
+                }
+            }
+        }
+
+        override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+            return if (dispatchKeyToRdp(event)) true else super.onKeyDown(keyCode, event)
+        }
+
+        override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+            return if (dispatchKeyToRdp(event)) true else super.onKeyUp(keyCode, event)
+        }
+
+        private fun dispatchKeyToRdp(event: KeyEvent): Boolean {
+            if (event.keyCode == KeyEvent.KEYCODE_BACK ||
+                event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+                event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+            ) {
+                return false
+            }
+
+            val down = event.action == KeyEvent.ACTION_DOWN
+            val up = event.action == KeyEvent.ACTION_UP
+            if (!down && !up) return false
+
+            // Handle unicode characters for printable keys when no sticky modifier overrides
+            val unicode = event.unicodeChar
+            if (unicode != 0 && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
+                if (down) {
+                    val ch = unicode.toChar()
+                    if (!onCommitWithStickyModifiers(ch)) {
+                        engine.sendUnicodeChar(unicode)
+                    }
+                }
+                return true
+            }
+
+            val spec = RdpKeyMap.fromAndroidKeyCode(event.keyCode) ?: return false
+            engine.sendScancode(spec.scancode, spec.extended, down)
+            return true
+        }
+    }
+}
