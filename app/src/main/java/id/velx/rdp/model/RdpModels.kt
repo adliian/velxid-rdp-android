@@ -20,11 +20,23 @@ enum class PerformanceMode(val code: Int, val label: String) {
     }
 }
 
-enum class ResolutionPreset(val label: String, val width: Int, val height: Int) {
-    NATIVE("Native", 0, 0),
-    HD_720P("720p", 1280, 720),
-    FHD_1080P("1080p", 1920, 1080)
+enum class ResolutionPreset(val code: Int, val label: String, val width: Int, val height: Int) {
+    NATIVE(0, "Native", 0, 0),
+    HD_720P(1, "720p", 1280, 720),
+    FHD_1080P(2, "1080p", 1920, 1080);
+
+    companion object {
+        fun fromCode(code: Int): ResolutionPreset = entries.firstOrNull { it.code == code } ?: NATIVE
+    }
 }
+
+data class AppSettings(
+    val mouseSensitivity: Float = 1.0f,
+    val autoKeyboardInTouch: Boolean = false,
+    val naturalTouchScroll: Boolean = true,
+    val defaultResolution: ResolutionPreset = ResolutionPreset.NATIVE,
+    val showWatermark: Boolean = true
+)
 
 data class ParsedEndpoint(
     val host: String,

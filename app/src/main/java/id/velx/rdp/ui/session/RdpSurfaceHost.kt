@@ -33,14 +33,16 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Uncapped-FPS RDP rendering host with native SurfaceView + Direct Touch / Trackpad Mouse
- * gesture engine + Android IME input sink.
+ * Uncapped-FPS RDP rendering host with native SurfaceView + Direct Touch (natural scroll,
+ * long-press right-click, double-tap-drag, pinch zoom) & Trackpad Mouse (precision curve,
+ * long-press right-click, 2-finger scroll/right-click) + Android IME input sink.
  */
 class RdpSurfaceHost(
     context: Context,
     private val engine: VelxRdpEngine,
     private val maxDisplayRefreshRate: Float,
-    private val onCommitWithStickyModifiers: (Char) -> Boolean
+    private val onCommitWithStickyModifiers: (Char) -> Boolean,
+    private val onTouchTap: () -> Unit
 ) : FrameLayout(context) {
 
     private val surfaceView = SurfaceView(context)
@@ -59,28 +61,42 @@ class RdpSurfaceHost(
     private var panX: Float = 0f
     private var panY: Float = 0f
 
-    // Current input mode & remote cursor state
+    // Configurable behavior
     private var inputMode: InputMode = InputMode.TOUCH
+    private var mouseSensitivity: Float = 1.0f
+    private var naturalTouchScroll: Boolean = true
+
+    // Remote cursor state
     private var cursorX: Float = 640f
     private var cursorY: Float = 360f
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val longPressSlop = max(touchSlop * 1.6f, 26f)
     private val mainHandler = Handler(Looper.getMainLooper())
 
     // Touch mode state
     private var touchDownX = 0f
     private var touchDownY = 0f
+    private var touchLastY = 0f
+    private var touchScrollAccum = 0f
+    private var isTouchScrolling = false
     private var isDraggingTouch = false
     private var longPressFired = false
     private var isMultiTouchGesture = false
     private var lastMidX = 0f
     private var lastMidY = 0f
+    private var lastTouchTapUpTime = 0L
+    private var lastTouchTapX = 0f
+    private var lastTouchTapY = 0f
 
     // Trackpad mode state
     private var trackDownTime = 0L
+    private var trackDownX = 0f
+    private var trackDownY = 0f
     private var trackLastX = 0f
     private var trackLastY = 0f
     private var trackMoved = false
+    private var trackLongPressFired = false
     private var twoFingerDownTime = 0L
     private var twoFingerMoved = false
     private var twoFingerLastY = 0f
@@ -88,14 +104,22 @@ class RdpSurfaceHost(
     private var lastSingleTapUpTime = 0L
     private var trackpadLeftHold = false
 
-    private val longPressRunnable = Runnable {
-        if (!isDraggingTouch && !isMultiTouchGesture && inputMode == InputMode.TOUCH) {
+    private val touchLongPressRunnable = Runnable {
+        if (!isDraggingTouch && !isTouchScrolling && !isMultiTouchGesture && inputMode == InputMode.TOUCH) {
             longPressFired = true
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             val (rx, ry) = screenToRemote(touchDownX, touchDownY)
             cursorX = rx.toFloat()
             cursorY = ry.toFloat()
             engine.sendRightClick(rx, ry)
+        }
+    }
+
+    private val trackpadLongPressRunnable = Runnable {
+        if (!trackMoved && !trackpadLeftHold && !isMultiTouchGesture && inputMode == InputMode.MOUSE) {
+            trackLongPressFired = true
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            engine.sendRightClick(cursorX.roundToInt(), cursorY.roundToInt())
         }
     }
 
@@ -172,10 +196,20 @@ class RdpSurfaceHost(
         }
     }
 
+    fun applyInteractionSettings(sensitivity: Float, naturalScroll: Boolean) {
+        mouseSensitivity = sensitivity.coerceIn(0.4f, 2.0f)
+        naturalTouchScroll = naturalScroll
+    }
+
     fun setInputMode(mode: InputMode) {
+        cancelLongPressCallbacks()
         if (trackpadLeftHold) {
             engine.sendLeftUp(cursorX.roundToInt(), cursorY.roundToInt())
             trackpadLeftHold = false
+        }
+        if (isDraggingTouch) {
+            engine.sendLeftUp(cursorX.roundToInt(), cursorY.roundToInt())
+            isDraggingTouch = false
         }
         inputMode = mode
         cursorOverlay.visibility = if (mode == InputMode.MOUSE) View.VISIBLE else View.GONE
@@ -210,6 +244,16 @@ class RdpSurfaceHost(
     fun hideSoftKeyboard() {
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(inputSink.windowToken, 0)
+    }
+
+    private fun cancelLongPressCallbacks() {
+        mainHandler.removeCallbacks(touchLongPressRunnable)
+        mainHandler.removeCallbacks(trackpadLongPressRunnable)
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelLongPressCallbacks()
+        super.onDetachedFromWindow()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -303,20 +347,37 @@ class RdpSurfaceHost(
             MotionEvent.ACTION_DOWN -> {
                 touchDownX = event.x
                 touchDownY = event.y
+                touchLastY = event.y
+                touchScrollAccum = 0f
+                isTouchScrolling = false
                 isDraggingTouch = false
                 longPressFired = false
                 isMultiTouchGesture = false
-                mainHandler.removeCallbacks(longPressRunnable)
-                mainHandler.postDelayed(longPressRunnable, 420L)
+                mainHandler.removeCallbacks(touchLongPressRunnable)
+
+                // Double-tap-and-hold initiates deliberate left-button drag (e.g. moving windows or selecting text)
+                val isDoubleTapHold = (event.eventTime - lastTouchTapUpTime < 280L) &&
+                    hypot(event.x - lastTouchTapX, event.y - lastTouchTapY) < longPressSlop * 2.5f
+
+                if (isDoubleTapHold) {
+                    isDraggingTouch = true
+                    val (rx, ry) = screenToRemote(event.x, event.y)
+                    cursorX = rx.toFloat()
+                    cursorY = ry.toFloat()
+                    engine.sendLeftDown(rx, ry)
+                } else {
+                    mainHandler.postDelayed(touchLongPressRunnable, 400L)
+                }
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
-                mainHandler.removeCallbacks(longPressRunnable)
+                mainHandler.removeCallbacks(touchLongPressRunnable)
                 if (isDraggingTouch) {
                     val (rx, ry) = screenToRemote(event.x, event.y)
                     engine.sendLeftUp(rx, ry)
                     isDraggingTouch = false
                 }
+                isTouchScrolling = false
                 isMultiTouchGesture = true
                 if (event.pointerCount >= 2) {
                     lastMidX = (event.getX(0) + event.getX(1)) / 2f
@@ -337,33 +398,69 @@ class RdpSurfaceHost(
                     lastMidY = midY
                 } else if (!isMultiTouchGesture && !longPressFired) {
                     val dist = hypot(event.x - touchDownX, event.y - touchDownY)
-                    if (!isDraggingTouch && dist > touchSlop) {
-                        mainHandler.removeCallbacks(longPressRunnable)
-                        isDraggingTouch = true
-                        val (startRx, startRy) = screenToRemote(touchDownX, touchDownY)
-                        engine.sendLeftDown(startRx, startRy)
+                    if (dist > longPressSlop) {
+                        mainHandler.removeCallbacks(touchLongPressRunnable)
                     }
+
                     if (isDraggingTouch) {
                         val (rx, ry) = screenToRemote(event.x, event.y)
                         cursorX = rx.toFloat()
                         cursorY = ry.toFloat()
                         engine.sendMouseMove(rx, ry)
+                    } else if (naturalTouchScroll) {
+                        // Natural touch scroll: 1-finger drag scrolls Chrome/apps smoothly without selecting text!
+                        if (!isTouchScrolling && dist > touchSlop) {
+                            isTouchScrolling = true
+                            val (rx, ry) = screenToRemote(touchDownX, touchDownY)
+                            cursorX = rx.toFloat()
+                            cursorY = ry.toFloat()
+                            engine.sendMouseMove(rx, ry)
+                        }
+                        if (isTouchScrolling) {
+                            val dy = event.y - touchLastY
+                            touchLastY = event.y
+                            touchScrollAccum += dy
+                            val stepPx = 22f
+                            if (abs(touchScrollAccum) >= stepPx) {
+                                val steps = (touchScrollAccum / stepPx).toInt()
+                                touchScrollAccum -= steps * stepPx
+                                engine.sendWheelVertical(
+                                    steps * 60,
+                                    cursorX.roundToInt(),
+                                    cursorY.roundToInt()
+                                )
+                            }
+                        }
+                    } else {
+                        // Classic direct drag mode (if user turned off Natural Touch Scroll in Settings)
+                        if (dist > touchSlop) {
+                            isDraggingTouch = true
+                            val (startRx, startRy) = screenToRemote(touchDownX, touchDownY)
+                            cursorX = startRx.toFloat()
+                            cursorY = startRy.toFloat()
+                            engine.sendLeftDown(startRx, startRy)
+                        }
                     }
                 }
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                mainHandler.removeCallbacks(longPressRunnable)
+                mainHandler.removeCallbacks(touchLongPressRunnable)
                 if (!isMultiTouchGesture && !longPressFired) {
                     val (rx, ry) = screenToRemote(event.x, event.y)
                     cursorX = rx.toFloat()
                     cursorY = ry.toFloat()
                     if (isDraggingTouch) {
                         engine.sendLeftUp(rx, ry)
-                    } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    } else if (!isTouchScrolling && event.actionMasked == MotionEvent.ACTION_UP) {
                         engine.sendLeftClick(rx, ry)
+                        lastTouchTapUpTime = event.eventTime
+                        lastTouchTapX = event.x
+                        lastTouchTapY = event.y
+                        onTouchTap()
                     }
                 }
+                isTouchScrolling = false
                 isDraggingTouch = false
                 longPressFired = false
                 isMultiTouchGesture = false
@@ -376,20 +473,28 @@ class RdpSurfaceHost(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 trackDownTime = event.eventTime
+                trackDownX = event.x
+                trackDownY = event.y
                 trackLastX = event.x
                 trackLastY = event.y
                 trackMoved = false
+                trackLongPressFired = false
                 twoFingerMoved = false
                 isMultiTouchGesture = false
+                mainHandler.removeCallbacks(trackpadLongPressRunnable)
 
                 // Double-tap-and-hold initiates left-button drag in trackpad mode
-                if (event.eventTime - lastSingleTapUpTime < 240L) {
+                if (event.eventTime - lastSingleTapUpTime < 250L) {
                     trackpadLeftHold = true
                     engine.sendLeftDown(cursorX.roundToInt(), cursorY.roundToInt())
+                } else {
+                    // Long-press in Mouse mode reliably triggers Right Click
+                    mainHandler.postDelayed(trackpadLongPressRunnable, 400L)
                 }
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
+                mainHandler.removeCallbacks(trackpadLongPressRunnable)
                 if (trackpadLeftHold) {
                     engine.sendLeftUp(cursorX.roundToInt(), cursorY.roundToInt())
                     trackpadLeftHold = false
@@ -411,62 +516,71 @@ class RdpSurfaceHost(
                     if (abs(dy) > 2f) {
                         twoFingerMoved = true
                         scrollAccumulator += dy
-                        val stepPx = 28f
+                        val stepPx = 24f
                         if (abs(scrollAccumulator) >= stepPx) {
                             val ticks = (scrollAccumulator / stepPx).toInt()
                             scrollAccumulator -= ticks * stepPx
-                            // Natural scroll direction -> wheel steps
                             engine.sendWheelVertical(
-                                ticks * 40,
+                                ticks * 60,
                                 cursorX.roundToInt(),
                                 cursorY.roundToInt()
                             )
                         }
                     }
-                } else if (!isMultiTouchGesture && event.pointerCount == 1) {
+                } else if (!isMultiTouchGesture && !trackLongPressFired && event.pointerCount == 1) {
+                    val totalDist = hypot(event.x - trackDownX, event.y - trackDownY)
+                    if (totalDist > longPressSlop) {
+                        mainHandler.removeCallbacks(trackpadLongPressRunnable)
+                    }
+
                     val dx = event.x - trackLastX
                     val dy = event.y - trackLastY
                     trackLastX = event.x
                     trackLastY = event.y
 
                     val speed = hypot(dx, dy)
-                    if (speed > 1.5f) {
+                    if (totalDist > 6f || speed > 3f) {
                         trackMoved = true
                     }
 
-                    // Scale physical movement to remote desktop with subtle acceleration curve
-                    val baseScale = desktopWidth.toFloat() / max(1, fittedWidth).toFloat()
-                    val accel = (1.15f + (speed / 28f).coerceAtMost(1.35f)) * baseScale
-                    cursorX = (cursorX + dx * accel).coerceIn(0f, (desktopWidth - 1).toFloat())
-                    cursorY = (cursorY + dy * accel).coerceIn(0f, (desktopHeight - 1).toFloat())
+                    if (trackMoved || trackpadLeftHold) {
+                        // Controlled precision sensitivity curve (calmer default, adjustable in Settings)
+                        val baseScale = desktopWidth.toFloat() / max(1, fittedWidth).toFloat()
+                        val accel = (0.72f + (speed / 48f).coerceAtMost(0.55f)) * baseScale * mouseSensitivity
+                        cursorX = (cursorX + dx * accel).coerceIn(0f, (desktopWidth - 1).toFloat())
+                        cursorY = (cursorY + dy * accel).coerceIn(0f, (desktopHeight - 1).toFloat())
 
-                    engine.sendMouseMove(cursorX.roundToInt(), cursorY.roundToInt())
-                    cursorOverlay.invalidate()
+                        engine.sendMouseMove(cursorX.roundToInt(), cursorY.roundToInt())
+                        cursorOverlay.invalidate()
+                    }
                 }
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
                 if (isMultiTouchGesture && !twoFingerMoved && event.pointerCount == 2) {
                     val elapsed = event.eventTime - twoFingerDownTime
-                    if (elapsed < 280L) {
+                    if (elapsed < 300L) {
+                        performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                         engine.sendRightClick(cursorX.roundToInt(), cursorY.roundToInt())
                     }
                 }
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                mainHandler.removeCallbacks(trackpadLongPressRunnable)
                 if (trackpadLeftHold) {
                     engine.sendLeftUp(cursorX.roundToInt(), cursorY.roundToInt())
                     trackpadLeftHold = false
-                } else if (!isMultiTouchGesture && !trackMoved && event.actionMasked == MotionEvent.ACTION_UP) {
+                } else if (!isMultiTouchGesture && !trackLongPressFired && !trackMoved && event.actionMasked == MotionEvent.ACTION_UP) {
                     val elapsed = event.eventTime - trackDownTime
-                    if (elapsed < 260L) {
+                    if (elapsed < 320L) {
                         engine.sendLeftClick(cursorX.roundToInt(), cursorY.roundToInt())
                         lastSingleTapUpTime = event.eventTime
                     }
                 }
                 isMultiTouchGesture = false
                 trackMoved = false
+                trackLongPressFired = false
                 twoFingerMoved = false
             }
         }
@@ -575,7 +689,6 @@ class RdpSurfaceHost(
             val up = event.action == KeyEvent.ACTION_UP
             if (!down && !up) return false
 
-            // Handle unicode characters for printable keys when no sticky modifier overrides
             val unicode = event.unicodeChar
             if (unicode != 0 && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
                 if (down) {

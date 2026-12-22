@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
@@ -28,6 +29,7 @@
 #include <freerdp/error.h>
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/gdi/gfx.h>
+#include <freerdp/graphics.h>
 #include <freerdp/input.h>
 #include <freerdp/settings.h>
 #include <winpr/crt.h>
@@ -127,6 +129,7 @@ struct VelxSession {
     jmethodID onDisconnectedMethod = nullptr;
     jmethodID onErrorMethod = nullptr;
     jmethodID onDesktopResizedMethod = nullptr;
+    jmethodID onTextCursorChangedMethod = nullptr;
 
     rdpContext* context = nullptr;
     DispClientContext* dispContext = nullptr;
@@ -135,6 +138,10 @@ struct VelxSession {
     ANativeWindow* window = nullptr;
     int32_t desktopWidth = 1280;
     int32_t desktopHeight = 720;
+
+    // Frame coalescing flag (eliminates top-to-bottom strip-by-strip curtain painting)
+    std::atomic<bool> gdiFrameDirty{false};
+    std::atomic<bool> lastTextCursor{false};
 
     // Uncapped native render loop synchronization
     std::mutex frameMutex;
@@ -206,6 +213,16 @@ struct VelxSession {
         ScopedJniEnv env;
         if (env.get() && listenerGlobalRef && onDesktopResizedMethod) {
             env.get()->CallVoidMethod(listenerGlobalRef, onDesktopResizedMethod, width, height);
+            env.get()->ExceptionClear();
+        }
+    }
+
+    void notifyTextCursorChanged(bool isText) {
+        bool prev = lastTextCursor.exchange(isText, std::memory_order_acq_rel);
+        if (prev == isText) return;
+        ScopedJniEnv env;
+        if (env.get() && listenerGlobalRef && onTextCursorChangedMethod) {
+            env.get()->CallVoidMethod(listenerGlobalRef, onTextCursorChangedMethod, isText ? JNI_TRUE : JNI_FALSE);
             env.get()->ExceptionClear();
         }
     }
@@ -371,6 +388,105 @@ static BOOL velxBeginPaint(rdpContext* context) {
     return TRUE;
 }
 
+struct VelxPointer {
+    rdpPointer pointer;
+    bool isTextBeam;
+};
+
+static bool detectIBeamPointer(const rdpPointer* p) {
+    if (!p || p->width == 0 || p->height == 0 || p->width > 128 || p->height > 128) {
+        return false;
+    }
+    const int w = static_cast<int>(p->width);
+    const int h = static_cast<int>(p->height);
+
+    // Arrow and hand pointers typically have their hotspot near the very top edge (yPos <= 3).
+    // Standard I-Beam text cursors have their hotspot near the vertical middle.
+    if (static_cast<int>(p->yPos) < 4) {
+        return false;
+    }
+
+    int minX = w, maxX = -1, minY = h, maxY = -1;
+    int visiblePixels = 0;
+
+    if (p->xorBpp == 32 && p->xorMaskData && p->lengthXorMask >= static_cast<UINT32>(w * h * 4)) {
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const uint8_t* px = p->xorMaskData + (y * w + x) * 4;
+                if (px[3] > 64) {
+                    visiblePixels++;
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+    } else if (p->andMaskData && p->lengthAndMask > 0) {
+        const int andStride = ((w + 15) / 16) * 2;
+        if (p->lengthAndMask >= static_cast<UINT32>(andStride * h)) {
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    const uint8_t andBit = (p->andMaskData[y * andStride + (x / 8)] >> (7 - (x % 8))) & 1u;
+                    bool xorSet = false;
+                    if (p->xorMaskData && p->xorBpp == 1 && p->lengthXorMask >= static_cast<UINT32>(andStride * h)) {
+                        xorSet = ((p->xorMaskData[y * andStride + (x / 8)] >> (7 - (x % 8))) & 1u) != 0;
+                    }
+                    if (andBit == 0 || xorSet) {
+                        visiblePixels++;
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+        }
+    }
+
+    if (visiblePixels < 10 || maxX < minX || maxY < minY) {
+        return false;
+    }
+
+    const int bboxW = maxX - minX + 1;
+    const int bboxH = maxY - minY + 1;
+    // Narrow, tall I-Beam profile (e.g. 7x16, 9x20, 11x24)
+    return (bboxH >= 12 && bboxW >= 3 && bboxW <= 15 && bboxH * 10 >= bboxW * 13);
+}
+
+static BOOL velxPointerNew(rdpContext* context, rdpPointer* pointer) {
+    (void)context;
+    if (!pointer) return FALSE;
+    auto* vp = reinterpret_cast<VelxPointer*>(pointer);
+    vp->isTextBeam = detectIBeamPointer(pointer);
+    return TRUE;
+}
+
+static BOOL velxPointerSet(rdpContext* context, const rdpPointer* pointer) {
+    auto* session = getSession(context);
+    if (session && pointer) {
+        const auto* vp = reinterpret_cast<const VelxPointer*>(pointer);
+        session->notifyTextCursorChanged(vp->isTextBeam);
+    }
+    return TRUE;
+}
+
+static BOOL velxPointerSetNull(rdpContext* context) {
+    auto* session = getSession(context);
+    if (session) {
+        session->notifyTextCursorChanged(false);
+    }
+    return TRUE;
+}
+
+static BOOL velxPointerSetDefault(rdpContext* context) {
+    auto* session = getSession(context);
+    if (session) {
+        session->notifyTextCursorChanged(false);
+    }
+    return TRUE;
+}
+
 static BOOL velxEndPaint(rdpContext* context) {
     if (!context || !context->gdi) return TRUE;
     auto* session = getSession(context);
@@ -380,7 +496,8 @@ static BOOL velxEndPaint(rdpContext* context) {
     if (hwnd && hwnd->invalid && hwnd->invalid->null) {
         return TRUE;
     }
-    session->pushFrameFromGdi(context->gdi);
+    // Defer actual blit until current socket burst finishes so full frames appear atomically
+    session->gdiFrameDirty.store(true, std::memory_order_release);
     return TRUE;
 }
 
@@ -468,6 +585,17 @@ static BOOL velxPostConnect(freerdp* instance) {
     update->BeginPaint = velxBeginPaint;
     update->EndPaint = velxEndPaint;
     update->DesktopResize = velxDesktopResize;
+
+    // Register custom pointer observer for optional Auto-Keyboard (I-Beam cursor detection)
+    if (context->graphics) {
+        rdpPointer pointer{};
+        pointer.size = sizeof(VelxPointer);
+        pointer.New = velxPointerNew;
+        pointer.Set = velxPointerSet;
+        pointer.SetNull = velxPointerSetNull;
+        pointer.SetDefault = velxPointerSetDefault;
+        graphics_register_pointer(context->graphics, &pointer);
+    }
 
     if (session) {
         const int32_t w = static_cast<int32_t>(
@@ -638,9 +766,11 @@ static void configureSettings(VelxSession* session, rdpSettings* settings) {
     freerdp_settings_set_bool(settings, FreeRDP_SupportDisplayControl, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_DynamicResolutionUpdate, TRUE);
 
-    // RDPGFX + H.264 Hardware MediaCodec
+    // RDPGFX + H.264 Hardware MediaCodec + RemoteFX/NSCodec fallback for fast full-frame updates
     freerdp_settings_set_bool(settings, FreeRDP_SupportGraphicsPipeline, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_GfxH264, TRUE);
+    freerdp_settings_set_bool(settings, FreeRDP_RemoteFxCodec, TRUE);
+    freerdp_settings_set_bool(settings, FreeRDP_NSCodec, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_FastPathOutput, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_FastPathInput, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_FrameMarkerCommandEnabled, TRUE);
@@ -786,6 +916,32 @@ static void runSessionLoop(VelxSession* session) {
             }
             break;
         }
+
+        // Coalesce burst bitmap strips arriving back-to-back (up to 6ms / 24 packets max)
+        // so screen updates present cleanly in one atomic full frame instead of top-to-bottom scanlines.
+        if (session->gdiFrameDirty.load(std::memory_order_acquire)) {
+            auto burstStart = std::chrono::steady_clock::now();
+            int drained = 0;
+            while (drained < 24 &&
+                   !session->stopRequested.load(std::memory_order_acquire) &&
+                   !freerdp_shall_disconnect_context(context)) {
+                auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                     std::chrono::steady_clock::now() - burstStart)
+                                     .count();
+                if (elapsedUs >= 6000) break;
+
+                DWORD c = freerdp_get_event_handles(context, handles, MAXIMUM_WAIT_OBJECTS);
+                if (c == 0) break;
+                DWORD ready = WaitForMultipleObjects(c, handles, FALSE, 1);
+                if (ready == WAIT_TIMEOUT || ready == WAIT_FAILED) break;
+                if (!freerdp_check_event_handles(context)) break;
+                drained++;
+            }
+
+            if (session->gdiFrameDirty.exchange(false, std::memory_order_acq_rel) && context->gdi) {
+                session->pushFrameFromGdi(context->gdi);
+            }
+        }
     }
 
     UINT32 lastErr = freerdp_get_last_error(context);
@@ -849,6 +1005,7 @@ Java_id_velx_rdp_nativebridge_VelxRdpEngine_nativeCreateSession(
         session->onDisconnectedMethod = env->GetMethodID(cls, "onDisconnected", "(Ljava/lang/String;)V");
         session->onErrorMethod = env->GetMethodID(cls, "onError", "(Ljava/lang/String;)V");
         session->onDesktopResizedMethod = env->GetMethodID(cls, "onDesktopResized", "(II)V");
+        session->onTextCursorChangedMethod = env->GetMethodID(cls, "onTextCursorChanged", "(Z)V");
         env->DeleteLocalRef(cls);
     }
     return reinterpret_cast<jlong>(session);

@@ -5,8 +5,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import id.velx.rdp.data.ProfileRepository
+import id.velx.rdp.model.AppSettings
 import id.velx.rdp.model.ConnectionProfile
 import id.velx.rdp.model.InputMode
 import id.velx.rdp.model.PerformanceMode
@@ -17,6 +21,7 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var repository: ProfileRepository
     private val profilesState = mutableStateListOf<ConnectionProfile>()
+    private var appSettingsState by mutableStateOf(AppSettings())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -24,6 +29,7 @@ class MainActivity : ComponentActivity() {
 
         repository = ProfileRepository(this)
         profilesState.addAll(repository.loadProfiles())
+        appSettingsState = repository.loadSettings()
 
         val lastHost = repository.loadLastUsedHost()
         val lastUser = repository.loadLastUsedUser()
@@ -37,7 +43,12 @@ class MainActivity : ComponentActivity() {
                     initialUsername = lastUser,
                     initialInputMode = lastInputMode,
                     initialPerformanceMode = lastPerfMode,
+                    appSettings = appSettingsState,
                     profiles = profilesState,
+                    onUpdateSettings = { updated ->
+                        appSettingsState = updated
+                        repository.saveSettings(updated)
+                    },
                     onConnect = { rawHost, host, port, username, password, inputMode, perfMode, shouldSave, profileName ->
                         repository.saveLastUsed(rawHost, username, inputMode, perfMode)
                         if (shouldSave) {
@@ -89,6 +100,7 @@ class MainActivity : ComponentActivity() {
         val latest = repository.loadProfiles()
         profilesState.clear()
         profilesState.addAll(latest)
+        appSettingsState = repository.loadSettings()
     }
 
     private fun launchSession(

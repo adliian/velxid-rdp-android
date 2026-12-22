@@ -1,9 +1,11 @@
 package id.velx.rdp.data
 
 import android.content.Context
+import id.velx.rdp.model.AppSettings
 import id.velx.rdp.model.ConnectionProfile
 import id.velx.rdp.model.InputMode
 import id.velx.rdp.model.PerformanceMode
+import id.velx.rdp.model.ResolutionPreset
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -72,6 +74,24 @@ class ProfileRepository(context: Context) {
     fun loadLastInputMode(): InputMode = InputMode.fromCode(prefs.getInt(KEY_LAST_INPUT_MODE, 0))
     fun loadLastPerfMode(): PerformanceMode = PerformanceMode.fromCode(prefs.getInt(KEY_LAST_PERF_MODE, 0))
 
+    fun loadSettings(): AppSettings = AppSettings(
+        mouseSensitivity = prefs.getFloat(KEY_MOUSE_SENSITIVITY, 1.0f).coerceIn(0.4f, 2.0f),
+        autoKeyboardInTouch = prefs.getBoolean(KEY_AUTO_KEYBOARD_TOUCH, false),
+        naturalTouchScroll = prefs.getBoolean(KEY_NATURAL_TOUCH_SCROLL, true),
+        defaultResolution = ResolutionPreset.fromCode(prefs.getInt(KEY_DEFAULT_RESOLUTION, 0)),
+        showWatermark = prefs.getBoolean(KEY_SHOW_WATERMARK, true)
+    )
+
+    fun saveSettings(settings: AppSettings) {
+        prefs.edit()
+            .putFloat(KEY_MOUSE_SENSITIVITY, settings.mouseSensitivity.coerceIn(0.4f, 2.0f))
+            .putBoolean(KEY_AUTO_KEYBOARD_TOUCH, settings.autoKeyboardInTouch)
+            .putBoolean(KEY_NATURAL_TOUCH_SCROLL, settings.naturalTouchScroll)
+            .putInt(KEY_DEFAULT_RESOLUTION, settings.defaultResolution.code)
+            .putBoolean(KEY_SHOW_WATERMARK, settings.showWatermark)
+            .apply()
+    }
+
     private fun persist(profiles: List<ConnectionProfile>) {
         val array = JSONArray()
         for (p in profiles) {
@@ -99,5 +119,10 @@ class ProfileRepository(context: Context) {
         private const val KEY_LAST_USER = "last_user"
         private const val KEY_LAST_INPUT_MODE = "last_input_mode"
         private const val KEY_LAST_PERF_MODE = "last_perf_mode"
+        private const val KEY_MOUSE_SENSITIVITY = "set_mouse_sensitivity"
+        private const val KEY_AUTO_KEYBOARD_TOUCH = "set_auto_keyboard_touch"
+        private const val KEY_NATURAL_TOUCH_SCROLL = "set_natural_touch_scroll"
+        private const val KEY_DEFAULT_RESOLUTION = "set_default_resolution"
+        private const val KEY_SHOW_WATERMARK = "set_show_watermark"
     }
 }

@@ -25,7 +25,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
@@ -37,7 +39,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -58,12 +65,17 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import id.velx.rdp.model.AppSettings
 import id.velx.rdp.model.ConnectionProfile
 import id.velx.rdp.model.HostParseResult
 import id.velx.rdp.model.InputMode
 import id.velx.rdp.model.PerformanceMode
+import id.velx.rdp.model.ResolutionPreset
 import id.velx.rdp.ui.theme.VelxColors
 import id.velx.rdp.util.HostParser
+import java.util.Locale
 
 @Composable
 fun HomeScreen(
@@ -71,7 +83,9 @@ fun HomeScreen(
     initialUsername: String,
     initialInputMode: InputMode,
     initialPerformanceMode: PerformanceMode,
+    appSettings: AppSettings,
     profiles: List<ConnectionProfile>,
+    onUpdateSettings: (AppSettings) -> Unit,
     onConnect: (
         rawHost: String,
         host: String,
@@ -95,6 +109,7 @@ fun HomeScreen(
     var saveProfile by remember { mutableStateOf(false) }
     var profileName by remember { mutableStateOf("") }
     var hostError by remember { mutableStateOf<String?>(null) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
 
     val focusManager = LocalFocusManager.current
     val parsedPreview = remember(hostInput) {
@@ -131,18 +146,62 @@ fun HomeScreen(
             .navigationBarsPadding()
             .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 18.dp)
+            .padding(horizontal = 20.dp, vertical = 16.dp)
     ) {
-        // Minimal Header
-        Text(
-            text = "VELXID RDP",
-            color = VelxColors.TextPrimary,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.sp
-        )
+        // Minimal Header with VELXID brand mark + Settings trigger
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "VELXID RDP",
+                    color = VelxColors.TextPrimary,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(VelxColors.Surface)
+                        .border(1.dp, VelxColors.Border, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "VELXID",
+                        color = VelxColors.TextSecondary,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 1.sp
+                    )
+                }
+            }
 
-        Spacer(modifier = Modifier.height(18.dp))
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(VelxColors.Surface)
+                    .border(1.dp, VelxColors.Border, RoundedCornerShape(10.dp))
+                    .clickable { showSettingsDialog = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = "Pengaturan",
+                    tint = VelxColors.TextPrimary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
 
         // Quick Connect Form Container
         Column(
@@ -390,7 +449,256 @@ fun HomeScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        // Clean VELXID Brand Watermark Footer
+        Spacer(modifier = Modifier.height(24.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "VELXID RDP  •  POWERED BY VELXID",
+                color = Color(0xFF3F3F46),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                letterSpacing = 1.5.sp
+            )
+        }
+    }
+
+    if (showSettingsDialog) {
+        SettingsDialog(
+            settings = appSettings,
+            onUpdate = onUpdateSettings,
+            onDismiss = { showSettingsDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun SettingsDialog(
+    settings: AppSettings,
+    onUpdate: (AppSettings) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(VelxColors.Surface)
+                .border(1.dp, VelxColors.Border, RoundedCornerShape(14.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Pengaturan",
+                    color = VelxColors.TextPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Tutup",
+                        tint = VelxColors.TextSecondary
+                    )
+                }
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = VelxColors.Border)
+
+            // 1. Mouse Sensitivity Slider
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Kecepatan Mouse",
+                        color = VelxColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%.1fx", settings.mouseSensitivity),
+                        color = VelxColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Slider(
+                    value = settings.mouseSensitivity,
+                    onValueChange = { onUpdate(settings.copy(mouseSensitivity = it)) },
+                    valueRange = 0.4f..2.0f,
+                    steps = 15,
+                    colors = SliderDefaults.colors(
+                        thumbColor = VelxColors.ButtonPrimaryBg,
+                        activeTrackColor = VelxColors.ButtonPrimaryBg,
+                        inactiveTrackColor = VelxColors.Border
+                    )
+                )
+            }
+
+            // 2. Natural Touch Scroll
+            SettingsToggleRow(
+                title = "Scroll Natural (Sentuh)",
+                subtitle = "Geser 1 jari untuk scroll, ketuk 2x+tahan untuk drag",
+                checked = settings.naturalTouchScroll,
+                onCheckedChange = { onUpdate(settings.copy(naturalTouchScroll = it)) }
+            )
+
+            // 3. Auto-Keyboard in Touch Mode (OFF by default)
+            SettingsToggleRow(
+                title = "Auto-Keyboard (Sentuh)",
+                subtitle = "Buka keyboard otomatis saat tap kolom teks (I-Beam)",
+                checked = settings.autoKeyboardInTouch,
+                onCheckedChange = { onUpdate(settings.copy(autoKeyboardInTouch = it)) }
+            )
+
+            // 4. Default Resolution Preset
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Resolusi Default",
+                    color = VelxColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(VelxColors.Background)
+                        .border(1.dp, VelxColors.Border, RoundedCornerShape(8.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    ResolutionPreset.entries.forEach { preset ->
+                        val selected = preset == settings.defaultResolution
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (selected) VelxColors.ButtonPrimaryBg else VelxColors.Background)
+                                .clickable { onUpdate(settings.copy(defaultResolution = preset)) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = preset.label,
+                                color = if (selected) VelxColors.ButtonPrimaryFg else VelxColors.TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 5. VELXID Watermark Toggle
+            SettingsToggleRow(
+                title = "Watermark VELXID",
+                subtitle = "Tampilkan label VELXID RDP di sudut sesi",
+                checked = settings.showWatermark,
+                onCheckedChange = { onUpdate(settings.copy(showWatermark = it)) }
+            )
+
+            HorizontalDivider(thickness = 1.dp, color = VelxColors.Border)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "VELXID RDP v1.0.0",
+                    color = VelxColors.TextSecondary,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.height(44.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VelxColors.ButtonPrimaryBg,
+                        contentColor = VelxColors.ButtonPrimaryFg
+                    )
+                ) {
+                    Text(
+                        text = "Selesai",
+                        color = VelxColors.ButtonPrimaryFg,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                color = VelxColors.TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = subtitle,
+                color = VelxColors.TextSecondary,
+                fontSize = 11.sp
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = VelxColors.ButtonPrimaryFg,
+                checkedTrackColor = VelxColors.ButtonPrimaryBg,
+                uncheckedThumbColor = VelxColors.TextSecondary,
+                uncheckedTrackColor = VelxColors.Background,
+                uncheckedBorderColor = VelxColors.Border
+            )
+        )
     }
 }
 
@@ -424,13 +732,15 @@ private fun VelxTextField(
         singleLine = true,
         isError = isError,
         placeholder = {
-            Text(
-                text = placeholder,
-                color = VelxColors.TextSecondary,
-                fontSize = 14.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (placeholder.isNotEmpty()) {
+                Text(
+                    text = placeholder,
+                    color = VelxColors.TextSecondary,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         },
         visualTransformation = visualTransformation,
         keyboardOptions = keyboardOptions,

@@ -31,16 +31,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FitScreen
 import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.TouchApp
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -75,11 +77,14 @@ fun SessionScreen(
     sessionState: SessionState,
     inputMode: InputMode,
     resolutionPreset: ResolutionPreset,
+    autoKeyboardInTouch: Boolean,
+    showWatermark: Boolean,
     activeModifiers: Set<ExtraKey>,
     keyboardBarRequested: Boolean,
     surfaceHostFactory: () -> RdpSurfaceHost,
     onToggleKeyboard: () -> Unit,
     onToggleInputMode: () -> Unit,
+    onToggleAutoKeyboard: (Boolean) -> Unit,
     onResetView: () -> Unit,
     onSelectResolution: (ResolutionPreset) -> Unit,
     onExtraKeyPress: (ExtraKey) -> Unit,
@@ -90,7 +95,7 @@ fun SessionScreen(
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
     val showExtraKeysBar = isImeVisible || keyboardBarRequested
 
-    var fabExpanded by remember { mutableStateOf(false) }
+    var moreMenuExpanded by remember { mutableStateOf(false) }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -99,10 +104,13 @@ fun SessionScreen(
     ) {
         val maxWidthPx = with(density) { maxWidth.toPx() }
         val maxHeightPx = with(density) { maxHeight.toPx() }
+        val barApproxWidthPx = with(density) { 290.dp.toPx() }
 
-        // Initial pill position near top-right corner
-        var offsetX by remember { mutableFloatStateOf((maxWidthPx - with(density) { 88.dp.toPx() }).coerceAtLeast(16f)) }
-        var offsetY by remember { mutableFloatStateOf(with(density) { 18.dp.toPx() }) }
+        // Dock initially centered at top edge, draggable anywhere on screen
+        var offsetX by remember {
+            mutableFloatStateOf(((maxWidthPx - barApproxWidthPx) / 2f).coerceAtLeast(8f))
+        }
+        var offsetY by remember { mutableFloatStateOf(with(density) { 10.dp.toPx() }) }
 
         // 1. Native Uncapped-FPS SurfaceView Host
         AndroidView(
@@ -110,169 +118,254 @@ fun SessionScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Draggable Floating Action Bar
-        val clampedX = offsetX.coerceIn(8f, (maxWidthPx - with(density) { 72.dp.toPx() }).coerceAtLeast(8f))
-        val clampedY = offsetY.coerceIn(8f, (maxHeightPx - with(density) { 64.dp.toPx() }).coerceAtLeast(8f))
+        // 2. Subtle Non-Interactive VELXID Watermark (bottom-right)
+        if (showWatermark && sessionState is SessionState.Connected) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 14.dp, bottom = if (showExtraKeysBar) 64.dp else 10.dp)
+            ) {
+                Text(
+                    text = "VELXID RDP",
+                    color = Color(0x55FAFAFA),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 1.5.sp
+                )
+            }
+        }
 
-        if (!fabExpanded) {
-            // Compact Draggable Pill
+        // 3. Draggable Top Quick Control Bar (1-tap Keyboard + 1-tap Sentuh/Mouse + Menu)
+        val clampedX = offsetX.coerceIn(8f, (maxWidthPx - barApproxWidthPx).coerceAtLeast(8f))
+        val clampedY = offsetY.coerceIn(8f, (maxHeightPx - with(density) { 60.dp.toPx() }).coerceAtLeast(8f))
+
+        Column(
+            modifier = Modifier
+                .offset { IntOffset(clampedX.roundToInt(), clampedY.roundToInt()) },
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             Row(
                 modifier = Modifier
-                    .offset { IntOffset(clampedX.roundToInt(), clampedY.roundToInt()) }
                     .height(48.dp)
-                    .clip(RoundedCornerShape(24.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(VelxColors.OverlayBg)
-                    .border(1.dp, VelxColors.Border, RoundedCornerShape(24.dp))
+                    .border(1.dp, VelxColors.Border, RoundedCornerShape(12.dp))
                     .pointerInput(maxWidthPx, maxHeightPx) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
                             offsetX = (offsetX + dragAmount.x).coerceIn(
                                 8f,
-                                (maxWidthPx - 72.dp.toPx()).coerceAtLeast(8f)
+                                (maxWidthPx - barApproxWidthPx).coerceAtLeast(8f)
                             )
                             offsetY = (offsetY + dragAmount.y).coerceIn(
                                 8f,
-                                (maxHeightPx - 64.dp.toPx()).coerceAtLeast(8f)
+                                (maxHeightPx - 60.dp.toPx()).coerceAtLeast(8f)
                             )
                         }
                     }
-                    .clickable { fabExpanded = true }
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when (sessionState) {
-                                is SessionState.Connected -> VelxColors.StatusConnected
-                                is SessionState.Error -> VelxColors.StatusError
-                                else -> VelxColors.TextSecondary
-                            }
-                        )
-                )
-                Icon(
-                    imageVector = Icons.Outlined.Tune,
-                    contentDescription = "Menu RDP",
-                    tint = VelxColors.TextPrimary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        } else {
-            // Expanded Floating Action Bar with 4 unmistakably clear actions + resolution quick switcher
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 14.dp, start = 12.dp, end = 12.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(VelxColors.OverlayBg)
-                    .border(1.dp, VelxColors.Border, RoundedCornerShape(12.dp))
-                    .padding(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+                // Status dot + VELXID mini tag (drag handle area)
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.padding(start = 6.dp, end = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    // 1. Keyboard
-                    FloatingActionItem(
-                        icon = Icons.Outlined.Keyboard,
-                        label = "Keyboard",
-                        tint = if (showExtraKeysBar) VelxColors.ButtonPrimaryFg else VelxColors.TextPrimary,
-                        bgColor = if (showExtraKeysBar) VelxColors.ButtonPrimaryBg else VelxColors.Surface,
-                        onClick = {
-                            fabExpanded = false
-                            onToggleKeyboard()
-                        }
-                    )
-
-                    // 2. Mode Input (Sentuh / Mouse)
-                    FloatingActionItem(
-                        icon = if (inputMode == InputMode.TOUCH) Icons.Outlined.TouchApp else Icons.Outlined.Mouse,
-                        label = inputMode.label,
-                        tint = VelxColors.TextPrimary,
-                        bgColor = VelxColors.Surface,
-                        onClick = {
-                            onToggleInputMode()
-                        }
-                    )
-
-                    // 3. Orientasi / Zoom Reset
-                    FloatingActionItem(
-                        icon = Icons.Outlined.FitScreen,
-                        label = "Reset",
-                        tint = VelxColors.TextPrimary,
-                        bgColor = VelxColors.Surface,
-                        onClick = {
-                            onResetView()
-                            fabExpanded = false
-                        }
-                    )
-
-                    // 4. Putus (Red)
-                    FloatingActionItem(
-                        icon = Icons.Outlined.PowerSettingsNew,
-                        label = "Putus",
-                        tint = Color.White,
-                        bgColor = VelxColors.StatusError,
-                        borderColor = VelxColors.StatusError,
-                        onClick = onDisconnect
-                    )
-
-                    // Collapse button
                     Box(
                         modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(VelxColors.Surface)
-                            .border(1.dp, VelxColors.Border, RoundedCornerShape(8.dp))
-                            .clickable { fabExpanded = false },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Tutup",
-                            tint = VelxColors.TextSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when (sessionState) {
+                                    is SessionState.Connected -> VelxColors.StatusConnected
+                                    is SessionState.Error -> VelxColors.StatusError
+                                    else -> VelxColors.TextSecondary
+                                }
+                            )
+                    )
+                    Text(
+                        text = "VELXID",
+                        color = VelxColors.TextSecondary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 0.8.sp
+                    )
                 }
 
-                // Compact Resolution Preset Row (Native / 720p / 1080p)
-                Row(
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                // Direct 1-tap Keyboard Button
+                TopQuickButton(
+                    icon = Icons.Outlined.Keyboard,
+                    label = "Key",
+                    active = showExtraKeysBar,
+                    onClick = {
+                        moreMenuExpanded = false
+                        onToggleKeyboard()
+                    }
+                )
+
+                // Direct 1-tap Sentuh / Mouse Mode Switch
+                TopQuickButton(
+                    icon = if (inputMode == InputMode.TOUCH) Icons.Outlined.TouchApp else Icons.Outlined.Mouse,
+                    label = inputMode.label,
+                    active = inputMode == InputMode.MOUSE,
+                    onClick = onToggleInputMode
+                )
+
+                // More options button (Reset / Resolusi / Auto-Key / Putus)
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (moreMenuExpanded) VelxColors.SurfaceElevated else VelxColors.Surface)
+                        .border(1.dp, VelxColors.Border, RoundedCornerShape(8.dp))
+                        .clickable { moreMenuExpanded = !moreMenuExpanded },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "Resolusi",
-                        color = VelxColors.TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
+                    Icon(
+                        imageVector = if (moreMenuExpanded) Icons.Outlined.Close else Icons.Outlined.MoreVert,
+                        contentDescription = "Menu",
+                        tint = VelxColors.TextPrimary,
+                        modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(2.dp))
-                    ResolutionPreset.entries.forEach { preset ->
-                        val selected = preset == resolutionPreset
-                        Box(
-                            modifier = Modifier
-                                .height(32.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (selected) VelxColors.ButtonPrimaryBg else VelxColors.Background)
-                                .border(1.dp, VelxColors.Border, RoundedCornerShape(6.dp))
-                                .clickable {
-                                    onSelectResolution(preset)
-                                    fabExpanded = false
+                }
+            }
+
+            // Secondary Compact Menu Dropdown (Reset, Resolusi, Auto-Keyboard, Putus)
+            if (moreMenuExpanded) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 276.dp, max = 310.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(VelxColors.OverlayBg)
+                        .border(1.dp, VelxColors.Border, RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Resolution Presets
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Resolusi",
+                            color = VelxColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            ResolutionPreset.entries.forEach { preset ->
+                                val selected = preset == resolutionPreset
+                                Box(
+                                    modifier = Modifier
+                                        .height(32.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (selected) VelxColors.ButtonPrimaryBg else VelxColors.Background)
+                                        .border(1.dp, VelxColors.Border, RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            onSelectResolution(preset)
+                                            moreMenuExpanded = false
+                                        }
+                                        .padding(horizontal = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = preset.label,
+                                        color = if (selected) VelxColors.ButtonPrimaryFg else VelxColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
                                 }
-                                .padding(horizontal = 10.dp),
-                            contentAlignment = Alignment.Center
+                            }
+                        }
+                    }
+
+                    // Auto-Keyboard toggle (for Touch mode, OFF by default)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Auto-Keyboard (Sentuh)",
+                            color = VelxColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Switch(
+                            checked = autoKeyboardInTouch,
+                            onCheckedChange = onToggleAutoKeyboard,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = VelxColors.ButtonPrimaryFg,
+                                checkedTrackColor = VelxColors.ButtonPrimaryBg,
+                                uncheckedThumbColor = VelxColors.TextSecondary,
+                                uncheckedTrackColor = VelxColors.Background,
+                                uncheckedBorderColor = VelxColors.Border
+                            )
+                        )
+                    }
+
+                    // Reset Zoom + Putus (Red)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(VelxColors.Surface)
+                                .border(1.dp, VelxColors.Border, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onResetView()
+                                    moreMenuExpanded = false
+                                },
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FitScreen,
+                                contentDescription = "Reset",
+                                tint = VelxColors.TextPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = preset.label,
-                                color = if (selected) VelxColors.ButtonPrimaryFg else VelxColors.TextSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                text = "Reset Zoom",
+                                color = VelxColors.TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(VelxColors.StatusError)
+                                .clickable(onClick = onDisconnect),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PowerSettingsNew,
+                                contentDescription = "Putus",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Putus",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
@@ -280,7 +373,7 @@ fun SessionScreen(
             }
         }
 
-        // 3. Extra Keys Bar directly above Android Keyboard
+        // 4. Extra Keys Bar directly above Android Keyboard
         if (showExtraKeysBar) {
             ExtraKeysToolbar(
                 activeModifiers = activeModifiers,
@@ -293,7 +386,7 @@ fun SessionScreen(
             )
         }
 
-        // 4. Connecting / Error State Overlay
+        // 5. Connecting / Error State Overlay
         when (sessionState) {
             is SessionState.Connecting -> {
                 Box(
@@ -312,6 +405,14 @@ fun SessionScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        Text(
+                            text = "VELXID RDP",
+                            color = VelxColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 1.5.sp
+                        )
                         CircularProgressIndicator(
                             modifier = Modifier.size(26.dp),
                             color = VelxColors.TextPrimary,
@@ -412,38 +513,38 @@ fun SessionScreen(
 }
 
 @Composable
-private fun FloatingActionItem(
+private fun TopQuickButton(
     icon: ImageVector,
     label: String,
-    tint: Color,
-    bgColor: Color,
-    borderColor: Color = VelxColors.Border,
+    active: Boolean,
     onClick: () -> Unit
 ) {
-    Column(
+    Row(
         modifier = Modifier
-            .heightIn(min = 48.dp)
-            .widthIn(min = 64.dp)
+            .height(40.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(bgColor)
-            .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+            .background(if (active) VelxColors.ButtonPrimaryBg else VelxColors.Surface)
+            .border(
+                1.dp,
+                if (active) VelxColors.ButtonPrimaryBg else VelxColors.Border,
+                RoundedCornerShape(8.dp)
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(18.dp)
+            tint = if (active) VelxColors.ButtonPrimaryFg else VelxColors.TextPrimary,
+            modifier = Modifier.size(16.dp)
         )
-        Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
-            color = tint,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
+            color = if (active) VelxColors.ButtonPrimaryFg else VelxColors.TextPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
             maxLines = 1
         )
     }

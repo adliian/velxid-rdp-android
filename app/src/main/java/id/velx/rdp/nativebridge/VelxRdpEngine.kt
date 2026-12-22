@@ -15,6 +15,7 @@ class VelxRdpEngine(
         fun onDisconnected(reason: String)
         fun onError(message: String)
         fun onDesktopResized(desktopWidth: Int, desktopHeight: Int)
+        fun onTextCursorChanged(isTextCursor: Boolean)
     }
 
     @Volatile
@@ -66,11 +67,13 @@ class VelxRdpEngine(
     }
 
     fun sendLeftClick(x: Int, y: Int) {
+        sendMouseEvent(PTR_FLAGS_MOVE, x, y)
         sendMouseEvent(PTR_FLAGS_DOWN or PTR_FLAGS_BUTTON1, x, y)
         sendMouseEvent(PTR_FLAGS_BUTTON1, x, y)
     }
 
     fun sendLeftDown(x: Int, y: Int) {
+        sendMouseEvent(PTR_FLAGS_MOVE, x, y)
         sendMouseEvent(PTR_FLAGS_DOWN or PTR_FLAGS_BUTTON1, x, y)
     }
 
@@ -79,6 +82,8 @@ class VelxRdpEngine(
     }
 
     fun sendRightClick(x: Int, y: Int) {
+        // Move pointer to target coordinates before right-click so Windows/Chrome opens context menu reliably
+        sendMouseEvent(PTR_FLAGS_MOVE, x, y)
         sendMouseEvent(PTR_FLAGS_DOWN or PTR_FLAGS_BUTTON2, x, y)
         sendMouseEvent(PTR_FLAGS_BUTTON2, x, y)
     }

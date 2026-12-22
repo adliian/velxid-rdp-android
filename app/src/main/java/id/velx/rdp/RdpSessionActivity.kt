@@ -3,6 +3,7 @@ package id.velx.rdp
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Display
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -13,8 +14,10 @@ import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import id.velx.rdp.data.ProfileRepository
 import id.velx.rdp.input.ExtraKey
 import id.velx.rdp.input.RdpKeyMap
+import id.velx.rdp.model.AppSettings
 import id.velx.rdp.model.InputMode
 import id.velx.rdp.model.PerformanceMode
 import id.velx.rdp.model.ResolutionPreset
@@ -26,6 +29,7 @@ import id.velx.rdp.ui.theme.VelxTheme
 
 class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
 
+    private lateinit var repository: ProfileRepository
     private lateinit var engine: VelxRdpEngine
     private var surfaceHost: RdpSurfaceHost? = null
 
@@ -36,14 +40,24 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
     private var performanceMode: PerformanceMode = PerformanceMode.STANDARD
     private var maxRefreshRate: Float = 60f
 
+    private var appSettings by mutableStateOf(AppSettings())
     private var sessionState by mutableStateOf<SessionState>(SessionState.Connecting)
     private var inputMode by mutableStateOf(InputMode.TOUCH)
     private var resolutionPreset by mutableStateOf(ResolutionPreset.NATIVE)
     private var activeModifiers by mutableStateOf<Set<ExtraKey>>(emptySet())
     private var keyboardBarRequested by mutableStateOf(false)
 
+    // Auto-Keyboard I-Beam detection state (only active when user enables Auto-Keyboard in Touch mode)
+    @Volatile
+    private var isTextCursorActive: Boolean = false
+    @Volatile
+    private var lastTouchTapUptimeMs: Long = 0L
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        repository = ProfileRepository(this)
+        appSettings = repository.loadSettings()
 
         host = intent.getStringExtra(EXTRA_HOST).orEmpty()
         port = intent.getIntExtra(EXTRA_PORT, 3389)
@@ -51,6 +65,7 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
         password = intent.getStringExtra(EXTRA_PASSWORD).orEmpty()
         inputMode = InputMode.fromCode(intent.getIntExtra(EXTRA_INPUT_MODE, 0))
         performanceMode = PerformanceMode.fromCode(intent.getIntExtra(EXTRA_PERF_MODE, 0))
+        resolutionPreset = appSettings.defaultResolution
 
         if (host.isBlank()) {
             finish()
@@ -75,6 +90,8 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
                     sessionState = sessionState,
                     inputMode = inputMode,
                     resolutionPreset = resolutionPreset,
+                    autoKeyboardInTouch = appSettings.autoKeyboardInTouch,
+                    showWatermark = appSettings.showWatermark,
                     activeModifiers = activeModifiers,
                     keyboardBarRequested = keyboardBarRequested,
                     surfaceHostFactory = {
@@ -82,14 +99,20 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
                             context = this,
                             engine = engine,
                             maxDisplayRefreshRate = maxRefreshRate,
-                            onCommitWithStickyModifiers = ::handleCharWithStickyModifiers
+                            onCommitWithStickyModifiers = ::handleCharWithStickyModifiers,
+                            onTouchTap = ::handleTouchTapForAutoKeyboard
                         ).also { hostView ->
                             surfaceHost = hostView
+                            hostView.applyInteractionSettings(
+                                sensitivity = appSettings.mouseSensitivity,
+                                naturalScroll = appSettings.naturalTouchScroll
+                            )
                             hostView.setInputMode(inputMode)
                         }
                     },
                     onToggleKeyboard = ::toggleKeyboard,
                     onToggleInputMode = ::toggleInputMode,
+                    onToggleAutoKeyboard = ::updateAutoKeyboard,
                     onResetView = { surfaceHost?.resetZoom() },
                     onSelectResolution = ::applyResolutionPreset,
                     onExtraKeyPress = ::handleExtraKeyPress,
@@ -157,6 +180,27 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
         }
     }
 
+    private fun openKeyboardForAutoInput() {
+        if (!keyboardBarRequested) {
+            keyboardBarRequested = true
+            surfaceHost?.showSoftKeyboard()
+        }
+    }
+
+    private fun handleTouchTapForAutoKeyboard() {
+        if (!appSettings.autoKeyboardInTouch || inputMode != InputMode.TOUCH) return
+        lastTouchTapUptimeMs = SystemClock.uptimeMillis()
+        if (isTextCursorActive) {
+            openKeyboardForAutoInput()
+        }
+    }
+
+    private fun updateAutoKeyboard(enabled: Boolean) {
+        val updated = appSettings.copy(autoKeyboardInTouch = enabled)
+        appSettings = updated
+        repository.saveSettings(updated)
+    }
+
     private fun toggleInputMode() {
         inputMode = if (inputMode == InputMode.TOUCH) InputMode.MOUSE else InputMode.TOUCH
         surfaceHost?.setInputMode(inputMode)
@@ -214,7 +258,6 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
         val rawW = maxOf(metrics.widthPixels, metrics.heightPixels)
         val rawH = minOf(metrics.widthPixels, metrics.heightPixels)
 
-        // Cap extreme 4K phone displays to 1920px wide while keeping exact aspect ratio so text stays sharp & H.264 stays ultra-fast
         val scale = if (rawW > 1920) 1920f / rawW.toFloat() else 1f
         val targetW = ((rawW * scale).toInt() and 3.inv()).coerceAtLeast(640)
         val targetH = ((rawH * scale).toInt() and 3.inv()).coerceAtLeast(480)
@@ -240,7 +283,6 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
         val activeMode = display?.mode ?: return 60f
         val supported = display.supportedModes ?: return activeMode.refreshRate
 
-        // Pick highest refresh rate matching current physical display resolution (60/90/120/144Hz)
         val bestMode = supported
             .filter { it.physicalWidth == activeMode.physicalWidth && it.physicalHeight == activeMode.physicalHeight }
             .maxByOrNull { it.refreshRate }
@@ -272,6 +314,18 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
         runOnUiThread {
             sessionState = SessionState.Connected(desktopWidth, desktopHeight)
             surfaceHost?.updateDesktopSize(desktopWidth, desktopHeight)
+        }
+    }
+
+    override fun onTextCursorChanged(isTextCursor: Boolean) {
+        isTextCursorActive = isTextCursor
+        if (isTextCursor && appSettings.autoKeyboardInTouch && inputMode == InputMode.TOUCH) {
+            val sinceTap = SystemClock.uptimeMillis() - lastTouchTapUptimeMs
+            if (sinceTap in 0..550L) {
+                runOnUiThread {
+                    openKeyboardForAutoInput()
+                }
+            }
         }
     }
 
