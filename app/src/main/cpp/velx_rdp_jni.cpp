@@ -712,14 +712,12 @@ static void splitDomainAndUser(const std::string& rawUser, std::string& outDomai
 
 extern "C" {
 
-JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
-    g_jvm = vm;
-    return JNI_VERSION_1_6;
-}
-
 JNIEXPORT jlong JNICALL
 Java_id_velx_rdp_nativebridge_VelxRdpEngine_nativeCreateSession(
     JNIEnv* env, jobject /* thiz */, jobject listener) {
+    if (!g_jvm) {
+        env->GetJavaVM(&g_jvm);
+    }
     auto* session = new VelxSession();
     if (listener) {
         session->listenerGlobalRef = env->NewGlobalRef(listener);
