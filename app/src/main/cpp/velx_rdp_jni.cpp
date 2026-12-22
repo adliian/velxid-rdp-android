@@ -32,6 +32,7 @@
 #include <freerdp/settings.h>
 #include <winpr/crt.h>
 #include <winpr/synch.h>
+#include <winpr/wlog.h>
 
 #define LOG_TAG "VelxRdpNative"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -41,6 +42,51 @@
 namespace {
 
 JavaVM* g_jvm = nullptr;
+std::mutex g_wlogMutex;
+std::string g_lastWlogError;
+std::once_flag g_wlogInitOnce;
+
+static BOOL velxWlogMessageCallback(const wLogMessage* msg) {
+    if (!msg || !msg->TextString) return TRUE;
+    const char* fn = msg->FunctionName ? msg->FunctionName : "";
+    if (msg->Level >= WLOG_ERROR) {
+        LOGE("[FreeRDP][%s] %s", fn, msg->TextString);
+        std::lock_guard<std::mutex> lock(g_wlogMutex);
+        g_lastWlogError = std::string(fn) + ": " + msg->TextString;
+    } else if (msg->Level == WLOG_WARN) {
+        LOGW("[FreeRDP][%s] %s", fn, msg->TextString);
+    } else {
+        LOGI("[FreeRDP][%s] %s", fn, msg->TextString);
+    }
+    return TRUE;
+}
+
+static void initFreeRdpLoggingOnce() {
+    std::call_once(g_wlogInitOnce, []() {
+        static wLogCallbacks callbacks{};
+        callbacks.message = velxWlogMessageCallback;
+
+        wLog* root = WLog_GetRoot();
+        if (root) {
+            WLog_SetLogAppenderType(root, WLOG_APPENDER_CALLBACK);
+            wLogAppender* appender = WLog_GetLogAppender(root);
+            if (appender) {
+                WLog_ConfigureAppender(appender, "callbacks", &callbacks);
+            }
+            WLog_SetLogLevel(root, WLOG_WARN);
+        }
+    });
+}
+
+static void clearLastWlogError() {
+    std::lock_guard<std::mutex> lock(g_wlogMutex);
+    g_lastWlogError.clear();
+}
+
+static std::string getLastWlogError() {
+    std::lock_guard<std::mutex> lock(g_wlogMutex);
+    return g_lastWlogError;
+}
 
 class ScopedJniEnv {
 public:
@@ -384,6 +430,15 @@ static DWORD velxVerifyChangedCertificateEx(freerdp* instance, const char* host,
     return 2; // Accept temporarily for session
 }
 
+static BOOL velxLoadChannels(freerdp* instance) {
+    if (!instance || !instance->context || !instance->context->settings) return FALSE;
+    freerdp_register_addin_provider(freerdp_channels_load_static_addin_entry, 0);
+    if (!freerdp_client_load_addins(instance->context->channels, instance->context->settings)) {
+        LOGW("freerdp_client_load_addins returned FALSE; continuing with base RDP");
+    }
+    return TRUE;
+}
+
 static BOOL velxPreConnect(freerdp* instance) {
     if (!instance || !instance->context || !instance->context->settings) return FALSE;
     rdpContext* context = instance->context;
@@ -392,16 +447,8 @@ static BOOL velxPreConnect(freerdp* instance) {
     PubSub_SubscribeChannelConnected(context->pubSub, onChannelConnected);
     PubSub_SubscribeChannelDisconnected(context->pubSub, onChannelDisconnected);
 
-    if (!freerdp_settings_set_bool(settings, FreeRDP_SupportDynamicChannels, TRUE)) {
-        return FALSE;
-    }
-
-    // Load dynamic virtual channels (rdpgfx + disp) if not already wired via instance->LoadChannels
-    if (!instance->LoadChannels) {
-        if (!freerdp_client_load_addins(context->channels, settings)) {
-            LOGW("freerdp_client_load_addins returned false; continuing with base RDP");
-        }
-    }
+    freerdp_settings_set_bool(settings, FreeRDP_SoftwareGdi, TRUE);
+    freerdp_settings_set_bool(settings, FreeRDP_SupportDynamicChannels, TRUE);
 
     return TRUE;
 }
@@ -475,6 +522,7 @@ static void velxGlobalUninit() {
 static BOOL velxClientNew(freerdp* instance, rdpContext* context) {
     if (!instance || !context) return FALSE;
     instance->PreConnect = velxPreConnect;
+    instance->LoadChannels = velxLoadChannels;
     instance->PostConnect = velxPostConnect;
     instance->PostDisconnect = velxPostDisconnect;
     instance->VerifyCertificateEx = velxVerifyCertificateEx;
@@ -563,12 +611,16 @@ static void configureSettings(VelxSession* session, rdpSettings* settings) {
     freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, w);
     freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, h);
     freerdp_settings_set_uint32(settings, FreeRDP_ColorDepth, 32);
+    freerdp_settings_set_bool(settings, FreeRDP_SoftwareGdi, TRUE);
+    freerdp_settings_set_uint32(settings, FreeRDP_OsMajorType, OSMAJORTYPE_UNIX);
+    freerdp_settings_set_uint32(settings, FreeRDP_OsMinorType, OSMINORTYPE_NATIVE_XSERVER);
 
     // Auto-accept self-signed certs
     freerdp_settings_set_bool(settings, FreeRDP_IgnoreCertificate, TRUE);
 
     // Compatible with both Windows RDP (NLA/TLS) and xRDP Linux (TLS/RDP)
-    freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, TRUE);
+    // Disable NLA automatically when username is empty so login-screen/xRDP works cleanly
+    freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, session->username.empty() ? FALSE : TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_TlsSecurity, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_RdpSecurity, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_NegotiateSecurityLayer, TRUE);
@@ -652,6 +704,8 @@ static void ensureAndroidEnvironment(const VelxSession* session) {
 
 static void runSessionLoop(VelxSession* session) {
     session->notifyConnecting();
+    initFreeRdpLoggingOnce();
+    clearLastWlogError();
     ensureAndroidEnvironment(session);
 
     RDP_CLIENT_ENTRY_POINTS entryPoints{};
@@ -691,6 +745,10 @@ static void runSessionLoop(VelxSession* session) {
     if (!freerdp_connect(instance)) {
         UINT32 err = freerdp_get_last_error(context);
         std::string errMsg = describeFreeRdpError(err);
+        std::string wlogDetail = getLastWlogError();
+        if (!wlogDetail.empty()) {
+            errMsg += "\n(" + wlogDetail + ")";
+        }
         LOGE("freerdp_connect failed: 0x%08X (%s)", err, errMsg.c_str());
 
         if (!session->stopRequested.load(std::memory_order_acquire)) {

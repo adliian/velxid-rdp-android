@@ -205,7 +205,7 @@ fun HomeScreen(
                 VelxTextField(
                     value = username,
                     onValueChange = { username = it },
-                    placeholder = "Administrator / root",
+                    placeholder = "",
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Text,
                         imeAction = ImeAction.Next,
