@@ -462,7 +462,7 @@ static BOOL velxPointerNew(rdpContext* context, rdpPointer* pointer) {
     return TRUE;
 }
 
-static BOOL velxPointerSet(rdpContext* context, const rdpPointer* pointer) {
+static BOOL velxPointerSet(rdpContext* context, rdpPointer* pointer) {
     auto* session = getSession(context);
     if (session && pointer) {
         const auto* vp = reinterpret_cast<const VelxPointer*>(pointer);
