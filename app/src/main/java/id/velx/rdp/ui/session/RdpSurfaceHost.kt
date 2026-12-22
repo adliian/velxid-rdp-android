@@ -631,8 +631,12 @@ class RdpSurfaceHost(
         override fun onCheckIsTextEditor(): Boolean = true
 
         override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
-            outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or
+                EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+                EditorInfo.IME_ACTION_NONE
             return object : BaseInputConnection(this, false) {
                 override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
                     if (text.isNullOrEmpty()) return true
@@ -643,7 +647,7 @@ class RdpSurfaceHost(
                         val charCount = Character.charCount(cp)
                         if (charCount == 1 && onCommitWithStickyModifiers(str[i])) {
                             // Handled as modifier+scancode combo (e.g. CTRL+C)
-                        } else if (cp == '\n'.code) {
+                        } else if (cp == '\n'.code || cp == '\r'.code) {
                             RdpSessionManager.sendScancodeTap(0x1C, false)
                         } else if (cp == '\t'.code) {
                             RdpSessionManager.sendScancodeTap(0x0F, false)
@@ -652,6 +656,12 @@ class RdpSurfaceHost(
                         }
                         i += charCount
                     }
+                    return true
+                }
+
+                override fun performEditorAction(editorAction: Int): Boolean {
+                    // Ensure Enter/Search/Go/Done button on Gboard, Samsung, Xiaomi keyboards always sends RDP Enter
+                    RdpSessionManager.sendScancodeTap(0x1C, false)
                     return true
                 }
 
@@ -688,8 +698,33 @@ class RdpSurfaceHost(
             val up = event.action == KeyEvent.ACTION_UP
             if (!down && !up) return false
 
+            // Control keys (Enter, Tab, Backspace, Delete, Esc) MUST ALWAYS send real RDP scancodes,
+            // never Unicode control chars (e.g. Enter has unicodeChar=10 which Windows Chrome ignores).
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    RdpSessionManager.sendScancode(0x1C, false, down)
+                    return true
+                }
+                KeyEvent.KEYCODE_DEL -> {
+                    RdpSessionManager.sendScancode(0x0E, false, down)
+                    return true
+                }
+                KeyEvent.KEYCODE_TAB -> {
+                    RdpSessionManager.sendScancode(0x0F, false, down)
+                    return true
+                }
+                KeyEvent.KEYCODE_ESCAPE -> {
+                    RdpSessionManager.sendScancode(0x01, false, down)
+                    return true
+                }
+                KeyEvent.KEYCODE_FORWARD_DEL -> {
+                    RdpSessionManager.sendScancode(0x53, true, down)
+                    return true
+                }
+            }
+
             val unicode = event.unicodeChar
-            if (unicode != 0 && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
+            if (unicode >= 0x20 && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
                 if (down) {
                     val ch = unicode.toChar()
                     if (!onCommitWithStickyModifiers(ch)) {
