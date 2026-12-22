@@ -32,7 +32,7 @@ enum class ResolutionPreset(val code: Int, val label: String, val width: Int, va
 
 data class AppSettings(
     val mouseSensitivity: Float = 1.0f,
-    val autoKeyboardInTouch: Boolean = false,
+    val autoKeyboardInTouch: Boolean = true,
     val naturalTouchScroll: Boolean = true,
     val defaultResolution: ResolutionPreset = ResolutionPreset.NATIVE
 )

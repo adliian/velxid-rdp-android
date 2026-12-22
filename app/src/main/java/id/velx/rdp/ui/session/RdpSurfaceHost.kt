@@ -41,7 +41,7 @@ class RdpSurfaceHost(
     context: Context,
     private val maxDisplayRefreshRate: Float,
     private val onCommitWithStickyModifiers: (Char) -> Boolean,
-    private val onTouchTap: () -> Unit
+    private val onTouchTap: (remoteX: Int, remoteY: Int) -> Unit
 ) : FrameLayout(context) {
 
     private val surfaceView = SurfaceView(context)
@@ -456,7 +456,7 @@ class RdpSurfaceHost(
                         lastTouchTapUpTime = event.eventTime
                         lastTouchTapX = event.x
                         lastTouchTapY = event.y
-                        onTouchTap()
+                        onTouchTap(rx, ry)
                     }
                 }
                 isTouchScrolling = false

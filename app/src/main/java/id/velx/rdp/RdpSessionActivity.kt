@@ -4,9 +4,12 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
 import android.view.WindowManager
+import kotlin.math.hypot
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
@@ -50,15 +53,26 @@ class RdpSessionActivity : ComponentActivity(), RdpSessionManager.UiObserver {
     private var activeModifiers by mutableStateOf<Set<ExtraKey>>(emptySet())
     private var endpointLabelState by mutableStateOf("")
 
-    // Auto-Keyboard I-Beam detection state (fresh cursor transition only, never stale state)
+    // Auto-Keyboard I-Beam detection state (waits for Windows cursor confirmation, never fires on stale state)
+    private val uiHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var tapSequence: Long = 0L
     @Volatile
     private var lastTouchTapUptimeMs: Long = 0L
     @Volatile
     private var lastImeDismissedUptimeMs: Long = 0L
     @Volatile
-    private var wasTextCursorBeforeTap: Boolean = false
-    @Volatile
     private var currentTextCursor: Boolean = false
+    @Volatile
+    private var cursorUpdateReceivedForTap: Boolean = false
+    @Volatile
+    private var lastBeamTapX: Int = -1
+    @Volatile
+    private var lastBeamTapY: Int = -1
+    @Volatile
+    private var currentTapX: Int = -1
+    @Volatile
+    private var currentTapY: Int = -1
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -176,6 +190,7 @@ class RdpSessionActivity : ComponentActivity(), RdpSessionManager.UiObserver {
     }
 
     override fun onDestroy() {
+        uiHandler.removeCallbacksAndMessages(AUTO_KB_TOKEN)
         releaseAllStickyModifiers()
         RdpSessionManager.detachObserver(this)
         super.onDestroy()
@@ -259,16 +274,35 @@ class RdpSessionActivity : ComponentActivity(), RdpSessionManager.UiObserver {
 
     private fun handleImeDismissed() {
         lastImeDismissedUptimeMs = SystemClock.uptimeMillis()
+        uiHandler.removeCallbacksAndMessages(AUTO_KB_TOKEN)
         releaseAllStickyModifiers()
         enableImmersiveFullscreen()
     }
 
-    private fun handleTouchTapForAutoKeyboard() {
+    private fun handleTouchTapForAutoKeyboard(remoteX: Int, remoteY: Int) {
         if (!appSettings.autoKeyboardInTouch || inputMode != InputMode.TOUCH) return
-        // Do not open keyboard immediately using stale cursor from previous spot;
-        // wait for Windows to confirm the cursor shape at the newly tapped location.
-        wasTextCursorBeforeTap = currentTextCursor
+
+        val seq = ++tapSequence
+        currentTapX = remoteX
+        currentTapY = remoteY
+        cursorUpdateReceivedForTap = false
         lastTouchTapUptimeMs = SystemClock.uptimeMillis()
+
+        // Wait 240ms before considering an already-active I-Beam cursor:
+        // - If user tapped a button/link/empty area, Windows replies with Arrow/Hand within ~50-180ms and cancels this.
+        // - If user re-tapped the exact same input field while cursor stayed I-Beam, keyboard opens cleanly.
+        uiHandler.removeCallbacksAndMessages(AUTO_KB_TOKEN)
+        uiHandler.postAtTime({
+            if (isFinishing || seq != tapSequence) return@postAtTime
+            if (!appSettings.autoKeyboardInTouch || inputMode != InputMode.TOUCH) return@postAtTime
+            val sinceDismiss = SystemClock.uptimeMillis() - lastImeDismissedUptimeMs
+            if (!cursorUpdateReceivedForTap && currentTextCursor && sinceDismiss > 900L && lastBeamTapX >= 0) {
+                val dist = hypot((currentTapX - lastBeamTapX).toDouble(), (currentTapY - lastBeamTapY).toDouble())
+                if (dist <= 160.0) {
+                    surfaceHost?.showSoftKeyboard()
+                }
+            }
+        }, AUTO_KB_TOKEN, SystemClock.uptimeMillis() + 240L)
     }
 
     private fun updateAutoKeyboard(enabled: Boolean) {
@@ -384,16 +418,26 @@ class RdpSessionActivity : ComponentActivity(), RdpSessionManager.UiObserver {
 
     override fun onTextCursorChanged(isTextCursor: Boolean) {
         currentTextCursor = isTextCursor
-        if (!isTextCursor || !appSettings.autoKeyboardInTouch || inputMode != InputMode.TOUCH) {
+        cursorUpdateReceivedForTap = true
+
+        if (!isTextCursor) {
+            // Cursor switched to Arrow/Hand/etc. -> cancel any pending re-tap check
+            uiHandler.removeCallbacksAndMessages(AUTO_KB_TOKEN)
             return
         }
+
+        if (!appSettings.autoKeyboardInTouch || inputMode != InputMode.TOUCH) {
+            return
+        }
+
         val now = SystemClock.uptimeMillis()
         val sinceTap = now - lastTouchTapUptimeMs
         val sinceDismiss = now - lastImeDismissedUptimeMs
-        // Trigger only on a fresh cursor transition to I-Beam right after a tap,
-        // and respect a 1.5s cooldown after the user explicitly closed the keyboard.
-        if (sinceTap in 15L..700L && sinceDismiss > 1500L && !wasTextCursorBeforeTap) {
+        if (sinceTap in 0L..850L && sinceDismiss > 900L) {
+            lastBeamTapX = currentTapX
+            lastBeamTapY = currentTapY
             lastTouchTapUptimeMs = 0L
+            uiHandler.removeCallbacksAndMessages(AUTO_KB_TOKEN)
             surfaceHost?.showSoftKeyboard()
         }
     }
@@ -406,6 +450,7 @@ class RdpSessionActivity : ComponentActivity(), RdpSessionManager.UiObserver {
     }
 
     companion object {
+        private val AUTO_KB_TOKEN = Any()
         const val EXTRA_HOST = "extra_host"
         const val EXTRA_PORT = "extra_port"
         const val EXTRA_USERNAME = "extra_username"
