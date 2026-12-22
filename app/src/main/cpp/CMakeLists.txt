@@ -55,11 +55,17 @@ set_target_properties(openssl_ssl PROPERTIES IMPORTED_LOCATION "${PREBUILT_ROOT}
 add_library(openssl_crypto STATIC IMPORTED)
 set_target_properties(openssl_crypto PROPERTIES IMPORTED_LOCATION "${PREBUILT_ROOT}/lib/libcrypto.a")
 
-# Optional FreeRDP helper static archives if emitted by the FreeRDP version
-set(OPTIONAL_FREERDP_LIBS "")
-foreach(opt_lib libwinpr-tools3.a libfreerdp-gdi3.a)
-    if(EXISTS "${PREBUILT_ROOT}/lib/${opt_lib}")
-        list(APPEND OPTIONAL_FREERDP_LIBS "${PREBUILT_ROOT}/lib/${opt_lib}")
+# Automatically include any additional static archives emitted by FreeRDP/OpenSSL
+file(GLOB ALL_PREBUILT_ARCHIVES "${PREBUILT_ROOT}/lib/*.a")
+set(EXTRA_PREBUILT_LIBS "")
+foreach(archive ${ALL_PREBUILT_ARCHIVES})
+    get_filename_component(archive_name "${archive}" NAME)
+    if(NOT archive_name STREQUAL "libfreerdp-client3.a"
+       AND NOT archive_name STREQUAL "libfreerdp3.a"
+       AND NOT archive_name STREQUAL "libwinpr3.a"
+       AND NOT archive_name STREQUAL "libssl.a"
+       AND NOT archive_name STREQUAL "libcrypto.a")
+        list(APPEND EXTRA_PREBUILT_LIBS "${archive}")
     endif()
 endforeach()
 
@@ -75,7 +81,7 @@ target_link_libraries(velxrdp
     freerdp_client3
     freerdp3
     winpr3
-    ${OPTIONAL_FREERDP_LIBS}
+    ${EXTRA_PREBUILT_LIBS}
     openssl_ssl
     openssl_crypto
     -Wl,--end-group
