@@ -79,6 +79,12 @@ build_for_abi() {
   rm -rf "$OPENSSL_BUILD"
   mkdir -p "$OPENSSL_BUILD"
 
+  local OPENSSL_EXTRA_ARGS=""
+  if [ "$ABI" = "armeabi-v7a" ]; then
+    # Avoid R_ARM_REL32 relocations against OPENSSL_armcap_P when linking static libcrypto.a into a shared .so
+    OPENSSL_EXTRA_ARGS="no-asm"
+  fi
+
   (
     cd "$OPENSSL_BUILD"
     export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
@@ -91,6 +97,7 @@ build_for_abi() {
       no-tests \
       no-ui-console \
       no-docs \
+      $OPENSSL_EXTRA_ARGS \
       -fPIC
     make -j"$JOBS" build_libs
     make install_dev
@@ -112,6 +119,10 @@ build_for_abi() {
     -DCMAKE_INSTALL_PREFIX="$PREFIX" \
     -DCMAKE_PREFIX_PATH="$PREFIX" \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+    -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=OFF \
+    -DCMAKE_C_FLAGS="-fno-lto" \
+    -DCMAKE_CXX_FLAGS="-fno-lto" \
     -DBUILD_SHARED_LIBS=OFF \
     -DBUILD_TESTING=OFF \
     -DOPENSSL_ROOT_DIR="$PREFIX" \
