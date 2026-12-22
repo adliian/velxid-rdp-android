@@ -50,11 +50,15 @@ class RdpSessionActivity : ComponentActivity(), RdpSessionManager.UiObserver {
     private var activeModifiers by mutableStateOf<Set<ExtraKey>>(emptySet())
     private var endpointLabelState by mutableStateOf("")
 
-    // Auto-Keyboard I-Beam detection state
-    @Volatile
-    private var isTextCursorActive: Boolean = false
+    // Auto-Keyboard I-Beam detection state (fresh cursor transition only, never stale state)
     @Volatile
     private var lastTouchTapUptimeMs: Long = 0L
+    @Volatile
+    private var lastImeDismissedUptimeMs: Long = 0L
+    @Volatile
+    private var wasTextCursorBeforeTap: Boolean = false
+    @Volatile
+    private var currentTextCursor: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -254,16 +258,17 @@ class RdpSessionActivity : ComponentActivity(), RdpSessionManager.UiObserver {
     }
 
     private fun handleImeDismissed() {
+        lastImeDismissedUptimeMs = SystemClock.uptimeMillis()
         releaseAllStickyModifiers()
         enableImmersiveFullscreen()
     }
 
     private fun handleTouchTapForAutoKeyboard() {
         if (!appSettings.autoKeyboardInTouch || inputMode != InputMode.TOUCH) return
+        // Do not open keyboard immediately using stale cursor from previous spot;
+        // wait for Windows to confirm the cursor shape at the newly tapped location.
+        wasTextCursorBeforeTap = currentTextCursor
         lastTouchTapUptimeMs = SystemClock.uptimeMillis()
-        if (isTextCursorActive) {
-            surfaceHost?.showSoftKeyboard()
-        }
     }
 
     private fun updateAutoKeyboard(enabled: Boolean) {
@@ -378,12 +383,18 @@ class RdpSessionActivity : ComponentActivity(), RdpSessionManager.UiObserver {
     }
 
     override fun onTextCursorChanged(isTextCursor: Boolean) {
-        isTextCursorActive = isTextCursor
-        if (isTextCursor && appSettings.autoKeyboardInTouch && inputMode == InputMode.TOUCH) {
-            val sinceTap = SystemClock.uptimeMillis() - lastTouchTapUptimeMs
-            if (sinceTap in 0..1000L) {
-                surfaceHost?.showSoftKeyboard()
-            }
+        currentTextCursor = isTextCursor
+        if (!isTextCursor || !appSettings.autoKeyboardInTouch || inputMode != InputMode.TOUCH) {
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        val sinceTap = now - lastTouchTapUptimeMs
+        val sinceDismiss = now - lastImeDismissedUptimeMs
+        // Trigger only on a fresh cursor transition to I-Beam right after a tap,
+        // and respect a 1.5s cooldown after the user explicitly closed the keyboard.
+        if (sinceTap in 15L..700L && sinceDismiss > 1500L && !wasTextCursorBeforeTap) {
+            lastTouchTapUptimeMs = 0L
+            surfaceHost?.showSoftKeyboard()
         }
     }
 
