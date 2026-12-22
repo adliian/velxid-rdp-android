@@ -75,6 +75,7 @@ import kotlin.math.roundToInt
 fun SessionScreen(
     endpointLabel: String,
     sessionState: SessionState,
+    isFirstFrameReady: Boolean,
     inputMode: InputMode,
     resolutionPreset: ResolutionPreset,
     autoKeyboardInTouch: Boolean,
@@ -386,128 +387,125 @@ fun SessionScreen(
             )
         }
 
-        // 5. Connecting / Error State Overlay
-        when (sessionState) {
-            is SessionState.Connecting -> {
-                Box(
+        // 5. Connecting / Initial Frame Loading / Error State Overlay
+        val showLoadingOverlay = sessionState is SessionState.Connecting ||
+            (sessionState is SessionState.Connected && !isFirstFrameReady)
+
+        if (showLoadingOverlay) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xF209090B)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xD909090B)),
-                    contentAlignment = Alignment.Center
+                        .widthIn(min = 260.dp, max = 340.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(VelxColors.Surface)
+                        .border(1.dp, VelxColors.Border, RoundedCornerShape(12.dp))
+                        .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(
+                    Text(
+                        text = "VELXID RDP",
+                        color = VelxColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 1.5.sp
+                    )
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(26.dp),
+                        color = VelxColors.TextPrimary,
+                        strokeWidth = 2.5.dp
+                    )
+                    Text(
+                        text = if (sessionState is SessionState.Connected) "Memuat layar..." else "Menghubungkan",
+                        color = VelxColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = endpointLabel,
+                        color = VelxColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    OutlinedButton(
+                        onClick = onDisconnect,
                         modifier = Modifier
-                            .widthIn(min = 260.dp, max = 340.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(VelxColors.Surface)
-                            .border(1.dp, VelxColors.Border, RoundedCornerShape(12.dp))
-                            .padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, VelxColors.Border),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = VelxColors.TextPrimary)
                     ) {
-                        Text(
-                            text = "VELXID RDP",
-                            color = VelxColors.TextSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            letterSpacing = 1.5.sp
-                        )
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(26.dp),
-                            color = VelxColors.TextPrimary,
-                            strokeWidth = 2.5.dp
-                        )
-                        Text(
-                            text = "Menghubungkan",
-                            color = VelxColors.TextPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = endpointLabel,
-                            color = VelxColors.TextSecondary,
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Text("Batal", color = VelxColors.TextPrimary, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        } else if (sessionState is SessionState.Error) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xE609090B)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 280.dp, max = 360.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(VelxColors.Surface)
+                        .border(1.dp, VelxColors.StatusError, RoundedCornerShape(12.dp))
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Koneksi Gagal",
+                        color = VelxColors.StatusError,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = sessionState.message,
+                        color = VelxColors.TextPrimary,
+                        fontSize = 13.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         OutlinedButton(
                             onClick = onDisconnect,
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .weight(1f)
                                 .height(48.dp),
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, VelxColors.Border),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = VelxColors.TextPrimary)
                         ) {
-                            Text("Batal", color = VelxColors.TextPrimary, fontWeight = FontWeight.SemiBold)
+                            Text("Kembali", color = VelxColors.TextPrimary)
                         }
-                    }
-                }
-            }
-
-            is SessionState.Error -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xE609090B)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .widthIn(min = 280.dp, max = 360.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(VelxColors.Surface)
-                            .border(1.dp, VelxColors.StatusError, RoundedCornerShape(12.dp))
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(
-                            text = "Koneksi Gagal",
-                            color = VelxColors.StatusError,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = sessionState.message,
-                            color = VelxColors.TextPrimary,
-                            fontSize = 13.sp
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        Button(
+                            onClick = onReconnect,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = VelxColors.ButtonPrimaryBg,
+                                contentColor = VelxColors.ButtonPrimaryFg
+                            )
                         ) {
-                            OutlinedButton(
-                                onClick = onDisconnect,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, VelxColors.Border),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = VelxColors.TextPrimary)
-                            ) {
-                                Text("Kembali", color = VelxColors.TextPrimary)
-                            }
-                            Button(
-                                onClick = onReconnect,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = VelxColors.ButtonPrimaryBg,
-                                    contentColor = VelxColors.ButtonPrimaryFg
-                                )
-                            ) {
-                                Text("Coba Lagi", color = VelxColors.ButtonPrimaryFg, fontWeight = FontWeight.Bold)
-                            }
+                            Text("Coba Lagi", color = VelxColors.ButtonPrimaryFg, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
-
-            else -> Unit
         }
     }
 }

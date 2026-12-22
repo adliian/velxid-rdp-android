@@ -42,6 +42,7 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
 
     private var appSettings by mutableStateOf(AppSettings())
     private var sessionState by mutableStateOf<SessionState>(SessionState.Connecting)
+    private var isFirstFrameReady by mutableStateOf(false)
     private var inputMode by mutableStateOf(InputMode.TOUCH)
     private var resolutionPreset by mutableStateOf(ResolutionPreset.NATIVE)
     private var activeModifiers by mutableStateOf<Set<ExtraKey>>(emptySet())
@@ -88,6 +89,7 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
                 SessionScreen(
                     endpointLabel = endpointLabel,
                     sessionState = sessionState,
+                    isFirstFrameReady = isFirstFrameReady,
                     inputMode = inputMode,
                     resolutionPreset = resolutionPreset,
                     autoKeyboardInTouch = appSettings.autoKeyboardInTouch,
@@ -152,6 +154,7 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
 
     private fun startConnection() {
         val (w, h) = resolveTargetResolution(resolutionPreset)
+        isFirstFrameReady = false
         sessionState = SessionState.Connecting
         engine.connect(
             host = host,
@@ -299,6 +302,7 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
 
     override fun onConnecting() {
         runOnUiThread {
+            isFirstFrameReady = false
             sessionState = SessionState.Connecting
         }
     }
@@ -307,6 +311,18 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
         runOnUiThread {
             sessionState = SessionState.Connected(desktopWidth, desktopHeight)
             surfaceHost?.updateDesktopSize(desktopWidth, desktopHeight)
+            // Safety fallback so initial overlay never stays stuck on an idle black screen
+            window.decorView.postDelayed({
+                if (!isFinishing && sessionState is SessionState.Connected) {
+                    isFirstFrameReady = true
+                }
+            }, 1500L)
+        }
+    }
+
+    override fun onFirstFrameReady() {
+        runOnUiThread {
+            isFirstFrameReady = true
         }
     }
 
@@ -321,7 +337,7 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
         isTextCursorActive = isTextCursor
         if (isTextCursor && appSettings.autoKeyboardInTouch && inputMode == InputMode.TOUCH) {
             val sinceTap = SystemClock.uptimeMillis() - lastTouchTapUptimeMs
-            if (sinceTap in 0..550L) {
+            if (sinceTap in 0..1000L) {
                 runOnUiThread {
                     openKeyboardForAutoInput()
                 }

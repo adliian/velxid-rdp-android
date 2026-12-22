@@ -12,6 +12,7 @@ class VelxRdpEngine(
     interface Listener {
         fun onConnecting()
         fun onConnected(desktopWidth: Int, desktopHeight: Int)
+        fun onFirstFrameReady()
         fun onDisconnected(reason: String)
         fun onError(message: String)
         fun onDesktopResized(desktopWidth: Int, desktopHeight: Int)
