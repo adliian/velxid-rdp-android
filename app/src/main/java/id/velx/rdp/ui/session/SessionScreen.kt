@@ -340,7 +340,7 @@ fun SessionScreen(
                             border = BorderStroke(1.dp, VelxColors.Border),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = VelxColors.TextPrimary)
                         ) {
-                            Text("Batal", fontWeight = FontWeight.SemiBold)
+                            Text("Batal", color = VelxColors.TextPrimary, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -386,7 +386,7 @@ fun SessionScreen(
                                 border = BorderStroke(1.dp, VelxColors.Border),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = VelxColors.TextPrimary)
                             ) {
-                                Text("Kembali")
+                                Text("Kembali", color = VelxColors.TextPrimary)
                             }
                             Button(
                                 onClick = onReconnect,
@@ -399,7 +399,7 @@ fun SessionScreen(
                                     contentColor = VelxColors.ButtonPrimaryFg
                                 )
                             ) {
-                                Text("Coba Lagi", fontWeight = FontWeight.Bold)
+                                Text("Coba Lagi", color = VelxColors.ButtonPrimaryFg, fontWeight = FontWeight.Bold)
                             }
                         }
                     }

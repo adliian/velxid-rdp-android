@@ -3,7 +3,11 @@ package id.velx.rdp.nativebridge
 import android.view.Surface
 import id.velx.rdp.model.PerformanceMode
 
-class VelxRdpEngine(private val listener: Listener) {
+class VelxRdpEngine(
+    private val listener: Listener,
+    homeDir: String,
+    cacheDir: String
+) {
 
     interface Listener {
         fun onConnecting()
@@ -17,7 +21,7 @@ class VelxRdpEngine(private val listener: Listener) {
     private var nativeHandle: Long = 0L
 
     init {
-        nativeHandle = nativeCreateSession(listener)
+        nativeHandle = nativeCreateSession(listener, homeDir, cacheDir)
     }
 
     fun setSurface(surface: Surface?) {
@@ -128,7 +132,7 @@ class VelxRdpEngine(private val listener: Listener) {
         }
     }
 
-    private external fun nativeCreateSession(listener: Listener): Long
+    private external fun nativeCreateSession(listener: Listener, homeDir: String, cacheDir: String): Long
     private external fun nativeSetSurface(handle: Long, surface: Surface?)
     private external fun nativeConnect(
         handle: Long,

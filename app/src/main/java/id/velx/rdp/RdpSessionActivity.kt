@@ -60,7 +60,11 @@ class RdpSessionActivity : ComponentActivity(), VelxRdpEngine.Listener {
         enableImmersiveFullscreen()
         maxRefreshRate = requestHighestRefreshRate()
 
-        engine = VelxRdpEngine(this)
+        engine = VelxRdpEngine(
+            listener = this,
+            homeDir = filesDir.absolutePath,
+            cacheDir = cacheDir.absolutePath
+        )
 
         val endpointLabel = if (host.contains(':')) "[$host]:$port" else "$host:$port"
 

@@ -337,7 +337,8 @@ fun HomeScreen(
             ) {
                 Text(
                     text = "KONEK",
-                    fontSize = 15.sp,
+                    color = VelxColors.ButtonPrimaryFg,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 1.sp
                 )
@@ -559,6 +560,7 @@ private fun SavedProfileRow(
             ) {
                 Text(
                     text = "Konek",
+                    color = VelxColors.ButtonPrimaryFg,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
                 )

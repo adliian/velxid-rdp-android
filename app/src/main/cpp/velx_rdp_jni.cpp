@@ -7,12 +7,16 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <sys/stat.h>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
+#include <freerdp/addin.h>
 #include <freerdp/freerdp.h>
 #include <freerdp/client.h>
 #include <freerdp/client/channels.h>
@@ -101,6 +105,10 @@ struct VelxSession {
 
     std::thread sessionThread;
     std::thread renderThread;
+
+    // Environment paths (required by WinPR/FreeRDP 3.x on Android)
+    std::string homeDir;
+    std::string cacheDir;
 
     // Connection parameters
     std::string host;
@@ -388,9 +396,11 @@ static BOOL velxPreConnect(freerdp* instance) {
         return FALSE;
     }
 
-    // Load dynamic virtual channels (rdpgfx + disp)
-    if (!freerdp_client_load_addins(context->channels, settings)) {
-        LOGW("freerdp_client_load_addins returned false; continuing with base RDP");
+    // Load dynamic virtual channels (rdpgfx + disp) if not already wired via instance->LoadChannels
+    if (!instance->LoadChannels) {
+        if (!freerdp_client_load_addins(context->channels, settings)) {
+            LOGW("freerdp_client_load_addins returned false; continuing with base RDP");
+        }
     }
 
     return TRUE;
@@ -451,6 +461,17 @@ static void velxPostDisconnect(freerdp* instance) {
     }
 }
 
+template <typename Ret>
+static Ret velxGlobalInitImpl() {
+    freerdp_register_addin_provider(freerdp_channels_load_static_addin_entry, 0);
+    if constexpr (!std::is_void_v<Ret>) {
+        return TRUE;
+    }
+}
+
+static void velxGlobalUninit() {
+}
+
 static BOOL velxClientNew(freerdp* instance, rdpContext* context) {
     if (!instance || !context) return FALSE;
     instance->PreConnect = velxPreConnect;
@@ -464,6 +485,16 @@ static BOOL velxClientNew(freerdp* instance, rdpContext* context) {
 static void velxClientFree(freerdp* instance, rdpContext* context) {
     (void)instance;
     (void)context;
+}
+
+static int velxClientStart(rdpContext* context) {
+    (void)context;
+    return 0;
+}
+
+static int velxClientStop(rdpContext* context) {
+    (void)context;
+    return 0;
 }
 
 static std::string describeFreeRdpError(UINT32 err) {
@@ -599,19 +630,48 @@ static void configureSettings(VelxSession* session, rdpSettings* settings) {
     }
 }
 
+static void ensureAndroidEnvironment(const VelxSession* session) {
+    if (!session) return;
+    if (!session->homeDir.empty()) {
+        mkdir(session->homeDir.c_str(), 0700);
+        std::string configDir = session->homeDir + "/.config";
+        std::string freerdpConfigDir = configDir + "/freerdp";
+        mkdir(configDir.c_str(), 0700);
+        mkdir(freerdpConfigDir.c_str(), 0700);
+
+        setenv("HOME", session->homeDir.c_str(), 1);
+        setenv("XDG_CONFIG_HOME", configDir.c_str(), 1);
+        setenv("XDG_DATA_HOME", session->homeDir.c_str(), 1);
+    }
+    if (!session->cacheDir.empty()) {
+        mkdir(session->cacheDir.c_str(), 0700);
+        setenv("XDG_CACHE_HOME", session->cacheDir.c_str(), 1);
+        setenv("TMPDIR", session->cacheDir.c_str(), 1);
+    }
+}
+
 static void runSessionLoop(VelxSession* session) {
     session->notifyConnecting();
+    ensureAndroidEnvironment(session);
 
     RDP_CLIENT_ENTRY_POINTS entryPoints{};
     entryPoints.Version = RDP_CLIENT_INTERFACE_VERSION;
     entryPoints.Size = sizeof(RDP_CLIENT_ENTRY_POINTS);
     entryPoints.ContextSize = sizeof(VelxRdpContext);
+    entryPoints.GlobalInit = &velxGlobalInitImpl<decltype(entryPoints.GlobalInit())>;
+    entryPoints.GlobalUninit = velxGlobalUninit;
     entryPoints.ClientNew = velxClientNew;
     entryPoints.ClientFree = velxClientFree;
+    entryPoints.ClientStart = velxClientStart;
+    entryPoints.ClientStop = velxClientStop;
 
     rdpContext* context = freerdp_client_context_new(&entryPoints);
     if (!context) {
-        session->notifyError("Gagal inisialisasi engine FreeRDP.");
+        const char* homeEnv = std::getenv("HOME");
+        std::string diag = std::string("Gagal inisialisasi engine FreeRDP (HOME=") +
+                           (homeEnv ? homeEnv : "null") + ").";
+        LOGE("%s", diag.c_str());
+        session->notifyError(diag);
         session->running.store(false, std::memory_order_release);
         session->frameCv.notify_all();
         return;
@@ -714,11 +774,15 @@ extern "C" {
 
 JNIEXPORT jlong JNICALL
 Java_id_velx_rdp_nativebridge_VelxRdpEngine_nativeCreateSession(
-    JNIEnv* env, jobject /* thiz */, jobject listener) {
+    JNIEnv* env, jobject /* thiz */, jobject listener, jstring jHomeDir, jstring jCacheDir) {
     if (!g_jvm) {
         env->GetJavaVM(&g_jvm);
     }
     auto* session = new VelxSession();
+    session->homeDir = jstringToStdString(env, jHomeDir);
+    session->cacheDir = jstringToStdString(env, jCacheDir);
+    ensureAndroidEnvironment(session);
+
     if (listener) {
         session->listenerGlobalRef = env->NewGlobalRef(listener);
         jclass cls = env->GetObjectClass(listener);
